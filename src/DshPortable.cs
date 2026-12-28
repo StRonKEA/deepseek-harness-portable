@@ -1,0 +1,1991 @@
+// DeepSeek Harness - portable manager (single executable).
+// Installs, updates, rolls back and starts the untouched official DeepSeek Harness for Windows inside the folder
+// that holds this executable. All persistent data stays in Data beside it. Uses only official sources: the
+// official update feed, installers signed by "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.", and the
+// 7-Zip extractor shipped inside the official installer (embedded here as a compressed resource).
+//
+//   DSH-Portable.exe                      window with status and buttons
+//   DSH-Portable.exe --install|--update   install from nothing, or update to the latest official version
+//   DSH-Portable.exe --install-file X     install/update from a separately downloaded official installer
+//   DSH-Portable.exe --check              only report the versions
+//   DSH-Portable.exe --rollback           back to the previous version (--restore-data / --no-data)
+//   DSH-Portable.exe --launch             start the application without opening the manager window
+//   DSH-Portable.exe --shortcut [desktop|startmenu]
+//   -y / --yes                            answer yes to confirmation questions
+// Language: C# 5 (compiled with the csc.exe that ships with Windows, .NET Framework 4.x).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace DshPortable
+{
+    internal sealed class ToolException : Exception
+    {
+        public ToolException(string message) : base(message) { }
+    }
+
+    internal sealed class Feed
+    {
+        public string Version;
+        public string Url;
+        public string Sha512;
+        public string Size;
+    }
+
+    internal sealed class CheckResult
+    {
+        public string Installed;
+        public string FeedVersion;
+        public string Error;
+        public bool FeedOk;
+    }
+
+    internal static class Native
+    {
+        [DllImport("kernel32.dll")]
+        public static extern bool AttachConsole(int processId);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct WINTRUST_FILE_INFO
+        {
+            public uint cbStruct;
+            [MarshalAs(UnmanagedType.LPWStr)] public string pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINTRUST_DATA
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            public IntPtr pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+            public IntPtr pSignatureSettings;
+        }
+
+        [DllImport("wintrust.dll", PreserveSig = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern int WinVerifyTrust(IntPtr hwnd, ref Guid actionId, ref WINTRUST_DATA data);
+    }
+
+    internal sealed class Engine
+    {
+        public const string ManagerVersion = "1.0.0";
+        private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
+        private const string AppExeName = "DeepSeek Harness.exe";
+        private const string AppProcessName = "DeepSeek Harness";
+        private const string NativeFolder = "win32-x64";
+
+        public readonly string ExePath;
+        public readonly string Root;
+        public readonly string AppDir;
+        public readonly string StagingDir;
+        public readonly string BackupDir;
+        public readonly string UpdatesDir;
+        public readonly string DataDir;
+        public readonly string ToolsDir;
+        public readonly string Extractor;
+        public readonly string StateFile;
+        public readonly string ReadmeFile;
+
+        public Action<string> Log;
+        public Action<int> Progress;          // -1 = indeterminate, 0..100 = progress
+        public Func<string, bool> ConfirmHandler;   // GUI answer; null in console mode
+        public bool CliMode;
+        private bool consoleAttached;
+        private readonly object logLock = new object();
+
+        public Engine()
+        {
+            ExePath = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+            Root = Path.GetDirectoryName(ExePath);
+            AppDir = Path.Combine(Root, "App");
+            StagingDir = Path.Combine(Root, "App.new");
+            BackupDir = Path.Combine(Root, "Backup");
+            UpdatesDir = Path.Combine(Root, "Updates");
+            DataDir = Path.Combine(Root, "Data");
+            ToolsDir = Path.Combine(Root, "Tools");
+            Extractor = Path.Combine(ToolsDir, "dsh-7za.exe");
+            StateFile = Path.Combine(ToolsDir, "portable-state.json");
+            ReadmeFile = Path.Combine(Root, "README.txt");
+        }
+
+        // Stable name for the locks that belong to this folder (one manager window, one change at a time).
+        public static string RootKey(string root)
+        {
+            try
+            {
+                using (SHA1 sha = SHA1.Create())
+                {
+                    byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(root.TrimEnd('\\').ToLowerInvariant()));
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < 10; i++) sb.Append(hash[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return "folder"; }
+        }
+
+        private Mutex operationLock;
+
+        private void EnterOperation()
+        {
+            try
+            {
+                operationLock = new Mutex(false, "Local\\DSHPortableOp_" + RootKey(Root));
+                bool acquired = false;
+                try { acquired = operationLock.WaitOne(1500); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired)
+                {
+                    try { operationLock.Dispose(); } catch { }
+                    operationLock = null;
+                    throw new ToolException("Başka bir kurulum, güncelleme ya da geri alma işlemi sürüyor. Bitmesini bekleyip yeniden deneyin.");
+                }
+            }
+            catch (ToolException) { throw; }
+            catch { operationLock = null; }
+        }
+
+        private void LeaveOperation()
+        {
+            if (operationLock == null) return;
+            try { operationLock.ReleaseMutex(); } catch { }
+            try { operationLock.Dispose(); } catch { }
+            operationLock = null;
+        }
+
+        // Installed means the application executable, its archive and a readable version are present.
+        public bool IsInstalled()
+        {
+            return File.Exists(Path.Combine(AppDir, AppExeName))
+                && File.Exists(Path.Combine(AppDir, @"resources\app.asar"))
+                && !string.IsNullOrEmpty(GetAppVersion(AppDir));
+        }
+
+        // ---------------------------------------------------------------- output
+
+        public void AttachConsole()
+        {
+            try { consoleAttached = Native.AttachConsole(-1); } catch { consoleAttached = false; }
+            if (consoleAttached) { try { Console.OutputEncoding = new UTF8Encoding(false); } catch { } }
+        }
+
+        public void Say(string text)
+        {
+            if (text == null) return;
+            if (Log != null) { try { Log(text); } catch { } }
+            if (CliMode && consoleAttached) { try { Console.WriteLine(text); } catch { } }
+            try
+            {
+                lock (logLock)
+                {
+                    Directory.CreateDirectory(DataDir);
+                    File.AppendAllText(Path.Combine(DataDir, "manager.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + text + "\r\n", new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        private void ReportProgress(int percent)
+        {
+            if (Progress != null) { try { Progress(percent); } catch { } }
+        }
+
+        private bool Confirm(string question, bool autoYes)
+        {
+            if (autoYes) return true;
+            if (ConfirmHandler != null) { try { return ConfirmHandler(question); } catch { return false; } }
+            if (CliMode && consoleAttached)
+            {
+                try
+                {
+                    Console.Write(question + " (E/H): ");
+                    string answer = Console.ReadLine();
+                    return answer != null && Regex.IsMatch(answer.Trim(), "^(E|e|Y|y)$");
+                }
+                catch { return false; }
+            }
+            return false;
+        }
+
+        // ---------------------------------------------------------------- small helpers
+
+        private static string Json(string value)
+        {
+            if (value == null) return "null";
+            return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string JsonUnescape(string value)
+        {
+            return Regex.Replace(value, @"\\(.)", delegate (Match m)
+            {
+                char c = m.Groups[1].Value[0];
+                if (c == 'n') return "\n";
+                if (c == 'r') return "\r";
+                if (c == 't') return "\t";
+                return c.ToString();
+            });
+        }
+
+        private static bool SamePath(string a, string b)
+        {
+            return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsUnder(string path, string dir)
+        {
+            return path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string QuoteArg(string value)
+        {
+            if (value.IndexOf(' ') < 0 && value.IndexOf('"') < 0) return value;
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        // ---------------------------------------------------------------- versions
+
+        // The complete version lives in the runtime manifest; the executable's numeric ProductVersion drops suffixes.
+        public static string GetAppVersion(string dir)
+        {
+            string manifest = Path.Combine(dir, @"resources\runtime\primary-runtime\runtime.json");
+            if (File.Exists(manifest))
+            {
+                try
+                {
+                    string text = File.ReadAllText(manifest, Encoding.UTF8);
+                    Match m = Regex.Match(text, "\"desktopVersion\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success) return m.Groups[1].Value;
+                }
+                catch { }
+            }
+            string exe = Path.Combine(dir, AppExeName);
+            if (!File.Exists(exe)) return null;
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(exe);
+                if (!string.IsNullOrEmpty(info.FileVersion)) return info.FileVersion;
+                return info.ProductVersion;
+            }
+            catch { return null; }
+        }
+
+        public static string GetInstallerVersion(string path)
+        {
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+                if (!string.IsNullOrEmpty(info.FileVersion)) return info.FileVersion;
+                return info.ProductVersion;
+            }
+            catch { return null; }
+        }
+
+        // Semantic ordering including prerelease suffixes: 1.2.3-alpha.1 < 1.2.3-alpha.2 < 1.2.3 < 1.2.3.1 < 1.2.4
+        public static bool VersionNewer(string candidate, string installed)
+        {
+            if (string.IsNullOrEmpty(candidate)) return false;
+            if (string.IsNullOrEmpty(installed)) return true;
+            string aCore = candidate, aPre = null, bCore = installed, bPre = null;
+            int dash = candidate.IndexOf('-');
+            if (dash >= 0) { aCore = candidate.Substring(0, dash); aPre = candidate.Substring(dash + 1); }
+            dash = installed.IndexOf('-');
+            if (dash >= 0) { bCore = installed.Substring(0, dash); bPre = installed.Substring(dash + 1); }
+            int[] aNumbers = NumericParts(aCore), bNumbers = NumericParts(bCore);
+            int count = Math.Max(aNumbers.Length, bNumbers.Length);
+            for (int i = 0; i < count; i++)
+            {
+                int x = i < aNumbers.Length ? aNumbers[i] : 0;
+                int y = i < bNumbers.Length ? bNumbers[i] : 0;
+                if (x != y) return x > y;
+            }
+            if (aPre == bPre) return false;
+            if (string.IsNullOrEmpty(aPre)) return true;
+            if (string.IsNullOrEmpty(bPre)) return false;
+            string[] aIds = aPre.Split('.'), bIds = bPre.Split('.');
+            for (int i = 0; i < Math.Max(aIds.Length, bIds.Length); i++)
+            {
+                if (i >= aIds.Length) return false;
+                if (i >= bIds.Length) return true;
+                string x = aIds[i], y = bIds[i];
+                bool xNum = Regex.IsMatch(x, @"^\d+$"), yNum = Regex.IsMatch(y, @"^\d+$");
+                if (xNum && yNum)
+                {
+                    int xi = ParseInt(x), yi = ParseInt(y);
+                    if (xi != yi) return xi > yi;
+                }
+                else if (xNum) return false;
+                else if (yNum) return true;
+                else if (x != y) return string.CompareOrdinal(x, y) > 0;
+            }
+            return false;
+        }
+
+        private static int[] NumericParts(string core)
+        {
+            string[] parts = core.Split('.');
+            int[] numbers = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++) numbers[i] = ParseInt(parts[i]);
+            return numbers;
+        }
+
+        private static int ParseInt(string text)
+        {
+            int value = 0;
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            return value;
+        }
+
+        // ---------------------------------------------------------------- feed
+
+        public string GetFeedUrl()
+        {
+            string url = "https://download.deepseek.com/dsh-desk/feeds/win-x64/";
+            string channel = "stable";
+            string updateConfig = Path.Combine(AppDir, @"resources\app-update.yml");
+            if (File.Exists(updateConfig))
+            {
+                try
+                {
+                    string text = File.ReadAllText(updateConfig, Encoding.UTF8);
+                    Match m = Regex.Match(text, @"(?m)^url:\s*(\S+)");
+                    if (m.Success) url = m.Groups[1].Value;
+                    m = Regex.Match(text, @"(?m)^channel:\s*(\S+)");
+                    if (m.Success) channel = m.Groups[1].Value;
+                }
+                catch { }
+            }
+            // The application's own Settings dialog stores the chosen channel here.
+            string settings = Path.Combine(DataDir, @"electron-userdata\desktop\settings.json");
+            if (File.Exists(settings))
+            {
+                try
+                {
+                    string text = File.ReadAllText(settings, Encoding.UTF8);
+                    Match m = Regex.Match(text, "\"channel\"\\s*:\\s*\"(stable|develop)\"");
+                    if (m.Success) channel = m.Groups[1].Value;
+                }
+                catch { }
+            }
+            return url.TrimEnd('/') + "/" + channel + ".yml";
+        }
+
+        public Feed ReadFeed(string url)
+        {
+            string text = null;
+            try
+            {
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+                request.Method = "GET";
+                request.UserAgent = "DSH-Portable/" + ManagerVersion;
+                request.Timeout = 20000;
+                request.ReadWriteTimeout = 20000;
+                request.AllowAutoRedirect = true;
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    text = reader.ReadToEnd();
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new ToolException("Güncelleme kaynağı okunamadı (internet bağlantısı yok ya da sunucuya ulaşılamıyor). İnternet bağlantınızı kontrol edip yeniden deneyin. (" + ex.Message + ")");
+            }
+            // Folded scalars ("url: >-" with the value on the next line) are joined before matching.
+            string flat = Regex.Replace(text, @":\s*>-?\s*\r?\n\s+", ": ");
+            Feed feed = new Feed();
+            feed.Version = Match(flat, @"(?m)^version:\s*(\S+)");
+            feed.Url = Match(flat, @"(?m)^path:\s*(\S+)");
+            feed.Sha512 = Match(flat, @"(?m)^sha512:\s*(\S+)");
+            feed.Size = Match(flat, @"(?m)^\s+size:\s*(\d+)");
+            if (string.IsNullOrEmpty(feed.Version) || string.IsNullOrEmpty(feed.Url) || string.IsNullOrEmpty(feed.Sha512))
+                throw new ToolException("Güncelleme kaynağı beklenmeyen bir yanıt verdi.");
+            return feed;
+        }
+
+        private static string Match(string text, string pattern)
+        {
+            Match m = Regex.Match(text, pattern);
+            return m.Success ? m.Groups[1].Value : "";
+        }
+
+        public CheckResult Check(bool log)
+        {
+            CheckResult result = new CheckResult();
+            result.Installed = IsInstalled() ? GetAppVersion(AppDir) : null;
+            try
+            {
+                if (log) Say("Resmî güncelleme kaynağı kontrol ediliyor...");
+                Feed feed = ReadFeed(GetFeedUrl());
+                result.FeedVersion = feed.Version;
+                result.FeedOk = true;
+                if (log) Say("Resmî kaynaktaki son sürüm: " + feed.Version);
+                if (log && result.Installed != null)
+                {
+                    if (VersionNewer(feed.Version, result.Installed)) Say("Yeni sürüm var: " + feed.Version);
+                    else Say("Kullandığınız sürüm güncel.");
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Error = ex.Message;
+                result.FeedOk = false;
+                if (log) Say("Sürüm kontrolü yapılamadı: " + ex.Message);
+            }
+            return result;
+        }
+
+        // ---------------------------------------------------------------- tool files & resources
+
+        private void WriteResource(string name, string target, int expectedSize)
+        {
+            if (expectedSize > 0 && File.Exists(target))
+            {
+                try { if (new FileInfo(target).Length == expectedSize) return; } catch { }
+            }
+            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+            {
+                if (raw == null) throw new ToolException("Gömülü kaynak bulunamadı: " + name);
+                using (GZipStream gz = new GZipStream(raw, CompressionMode.Decompress))
+                using (FileStream output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] buffer = new byte[65536];
+                    int n;
+                    while ((n = gz.Read(buffer, 0, buffer.Length)) > 0) output.Write(buffer, 0, n);
+                }
+            }
+        }
+
+        public void EnsureTools()
+        {
+            Directory.CreateDirectory(ToolsDir);
+            WriteResource("res.7za", Extractor, 860656);
+            WriteResource("res.copying", Path.Combine(ToolsDir, "7zip-installer-COPYING.txt"), -1);
+            WriteResource("res.license", Path.Combine(ToolsDir, "7zip-installer-LICENSE.txt"), -1);
+            if (!File.Exists(ReadmeFile)) WriteResource("res.readme", ReadmeFile, -1);
+        }
+
+        // ---------------------------------------------------------------- process helpers
+
+        private int RunProcess(string file, string arguments, string logFile)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(file, arguments);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            if (logFile == null)
+            {
+                using (Process p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode; }
+            }
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            using (Process p = Process.Start(info))
+            {
+                Thread outThread = new Thread(delegate ()
+                {
+                    try { string s = p.StandardOutput.ReadToEnd(); lock (logLock) File.AppendAllText(logFile, s, Encoding.UTF8); } catch { }
+                });
+                Thread errThread = new Thread(delegate ()
+                {
+                    try { string s = p.StandardError.ReadToEnd(); lock (logLock) File.AppendAllText(logFile + ".err", s, Encoding.UTF8); } catch { }
+                });
+                outThread.IsBackground = true; errThread.IsBackground = true;
+                outThread.Start(); errThread.Start();
+                p.WaitForExit();
+                outThread.Join(); errThread.Join();
+                return p.ExitCode;
+            }
+        }
+
+        // robocopy removes deep trees that the .NET Framework file APIs cannot handle because of long paths.
+        public void RemoveTree(string path)
+        {
+            if (!Directory.Exists(path) && !File.Exists(path)) return;
+            string empty = Path.Combine(Path.GetTempPath(), "dsh-empty-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (Directory.Exists(path))
+                {
+                    Directory.CreateDirectory(empty);
+                    try { RunProcess("robocopy.exe", "\"" + empty + "\" \"" + path + "\" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP", null); } catch { }
+                    try { Directory.Delete(empty, true); } catch { }
+                }
+            }
+            catch { }
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                else if (File.Exists(path)) File.Delete(path);
+            }
+            catch { }
+            if (Directory.Exists(path) || File.Exists(path)) throw new ToolException("Klasör silinemedi: " + path);
+        }
+
+        public void MoveDirectory(string from, string to)
+        {
+            if (!Directory.Exists(from)) throw new ToolException("Kaynak klasör bulunamadı: " + from);
+            if (Directory.Exists(to)) throw new ToolException("Hedef zaten var: " + to);
+            Directory.Move(from, to);
+        }
+
+        private void CopyDirectory(string source, string destination, HashSet<string> excludedDirs)
+        {
+            Directory.CreateDirectory(destination);
+            foreach (string dir in Directory.GetDirectories(source))
+            {
+                string name = Path.GetFileName(dir);
+                if (excludedDirs != null && excludedDirs.Contains(name)) continue;
+                CopyDirectory(dir, Path.Combine(destination, name), excludedDirs);
+            }
+            foreach (string file in Directory.GetFiles(source))
+            {
+                File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+            }
+        }
+
+        // ---------------------------------------------------------------- installer verification
+
+        private static bool WinVerifyTrustFile(string path)
+        {
+            Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            Native.WINTRUST_FILE_INFO fileInfo = new Native.WINTRUST_FILE_INFO();
+            fileInfo.cbStruct = (uint)Marshal.SizeOf(typeof(Native.WINTRUST_FILE_INFO));
+            fileInfo.pcwszFilePath = path;
+            IntPtr pFile = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Native.WINTRUST_FILE_INFO)));
+            Marshal.StructureToPtr(fileInfo, pFile, false);
+            Native.WINTRUST_DATA data = new Native.WINTRUST_DATA();
+            data.cbStruct = (uint)Marshal.SizeOf(typeof(Native.WINTRUST_DATA));
+            data.dwUIChoice = 2;            // WTD_UI_NONE
+            data.fdwRevocationChecks = 0;   // WTD_REVOKE_NONE
+            data.dwUnionChoice = 1;         // WTD_CHOICE_FILE
+            data.pFile = pFile;
+            data.dwStateAction = 1;         // WTD_STATEACTION_VERIFY
+            data.dwProvFlags = 0x1000;      // WTD_CACHE_ONLY_URL_RETRIEVAL
+            int result = Native.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            data.dwStateAction = 2;         // WTD_STATEACTION_CLOSE
+            Native.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            Marshal.FreeHGlobal(pFile);
+            return result == 0;
+        }
+
+        public string VerifyInstaller(string path, Feed feed)
+        {
+            if (!File.Exists(path)) throw new ToolException("Dosya bulunamadı: " + path);
+            Say("İmza kontrol ediliyor...");
+            bool valid = WinVerifyTrustFile(path);
+            string subject = "";
+            try { subject = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)).Subject ?? ""; } catch { }
+            if (!valid || subject.IndexOf(Publisher, StringComparison.OrdinalIgnoreCase) < 0)
+                throw new ToolException("Dosyanın imzası geçerli değil ya da DeepSeek tarafından verilmemiş.");
+            FileInfo info = new FileInfo(path);
+            string version = GetInstallerVersion(path);
+            if (feed != null)
+            {
+                Say("Boyut ve SHA-512 özeti kontrol ediliyor...");
+                long expected;
+                if (!string.IsNullOrEmpty(feed.Size) && long.TryParse(feed.Size, out expected) && info.Length != expected)
+                    throw new ToolException("Dosya boyutu resmî kaynakla uyuşmuyor. " + info.Length + " / " + feed.Size);
+                byte[] hash;
+                using (SHA512 sha = SHA512.Create())
+                using (FileStream stream = File.OpenRead(path)) { hash = sha.ComputeHash(stream); }
+                if (Convert.ToBase64String(hash) != feed.Sha512)
+                    throw new ToolException("SHA-512 özeti resmî kaynakla uyuşmuyor. Dosya bozuk ya da değiştirilmiş.");
+                if (!string.IsNullOrEmpty(feed.Version) && version != feed.Version)
+                    throw new ToolException("Dosyanın sürümü (" + version + ") resmî kaynaktaki sürümle (" + feed.Version + ") uyuşmuyor.");
+            }
+            else
+            {
+                Say("UYARI: Bu dosya resmî güncelleme kaynağında listelenmiyor; yalnızca imza kontrolü yapıldı.");
+            }
+            return version;
+        }
+
+        public void ExpandInstaller(string installer, string destination)
+        {
+            RemoveTree(destination);
+            Directory.CreateDirectory(destination);
+            Say("Uygulama dosyaları çıkarılıyor...");
+            Directory.CreateDirectory(UpdatesDir);
+            string log = Path.Combine(UpdatesDir, "extract.log");
+            try { File.Delete(log); } catch { }
+            try { File.Delete(log + ".err"); } catch { }
+            int code = RunProcess(Extractor, "x -y -bd -o\"" + destination + "\" \"" + installer + "\"", log);
+            if (code != 0) throw new ToolException("Kurulum paketi açılamadı. Ayrıntı: " + log);
+        }
+
+        public string AssertAppTree(string dir, string expectedVersion)
+        {
+            // What the application needs to start: the shell, its archive, the runtime manifest and the native modules.
+            string[] required = new string[]
+            {
+                AppExeName,
+                @"resources\app.asar",
+                @"resources\runtime\primary-runtime\runtime.json",
+                @"resources\app.asar.unpacked\dsh",
+                @"resources\app.asar.unpacked\lib\native\" + NativeFolder + @"\frame-forwarding.node"
+            };
+            foreach (string relative in required)
+            {
+                string full = Path.Combine(dir, relative);
+                if (!File.Exists(full) && !Directory.Exists(full)) throw new ToolException("Uygulama dosyaları eksik: " + relative);
+            }
+            string version = GetAppVersion(dir);
+            if (!string.IsNullOrEmpty(expectedVersion) && version != expectedVersion)
+                throw new ToolException("Dosyaların sürümü (" + version + ") beklenen sürümle (" + expectedVersion + ") uyuşmuyor.");
+            return version;
+        }
+
+        // ---------------------------------------------------------------- data backup & restore
+
+        private const string BackupHomeExclude = "cache|dsh-runtimes";
+
+        // Copies the user data (not rebuildable caches) so a rollback can undo data changes of a new version.
+        private void BackupData(string name)
+        {
+            string source = Path.Combine(DataDir, "dsh-home");
+            if (!Directory.Exists(source)) return;
+            string destination = Path.Combine(BackupDir, name);
+            Directory.CreateDirectory(Path.Combine(destination, "electron-userdata"));
+            HashSet<string> excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            excluded.Add("cache");
+            excluded.Add("dsh-runtimes");
+            CopyDirectory(source, Path.Combine(destination, "dsh-home"), excluded);
+            string[] items = new string[] { "desktop", "keybindings.json" };
+            foreach (string item in items)
+            {
+                string from = Path.Combine(DataDir, Path.Combine("electron-userdata", item));
+                string to = Path.Combine(destination, Path.Combine("electron-userdata", item));
+                if (Directory.Exists(from)) { if (Directory.Exists(to)) RemoveTree(to); CopyDirectory(from, to, null); }
+                else if (File.Exists(from)) { Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(from, to, true); }
+            }
+        }
+
+        // Puts the current data aside (nothing is deleted) and copies a data backup back into place.
+        private void RestoreData(string backup, string keptName)
+        {
+            string source = Path.Combine(backup, "dsh-home");
+            if (!Directory.Exists(source)) return;
+            string kept = Path.Combine(BackupDir, keptName);
+            Directory.CreateDirectory(Path.Combine(kept, "electron-userdata"));
+            string currentHome = Path.Combine(DataDir, "dsh-home");
+            if (Directory.Exists(currentHome)) MoveDirectory(currentHome, Path.Combine(kept, "dsh-home"));
+            CopyDirectory(source, currentHome, null);
+            string[] items = new string[] { "desktop", "keybindings.json" };
+            foreach (string item in items)
+            {
+                string saved = Path.Combine(backup, Path.Combine("electron-userdata", item));
+                bool savedIsDir = Directory.Exists(saved);
+                bool savedIsFile = File.Exists(saved);
+                if (!savedIsDir && !savedIsFile) continue;
+                string current = Path.Combine(DataDir, Path.Combine("electron-userdata", item));
+                string keptItem = Path.Combine(kept, Path.Combine("electron-userdata", item));
+                if (Directory.Exists(current)) MoveDirectory(current, keptItem);
+                else if (File.Exists(current)) File.Move(current, keptItem);
+                if (savedIsDir) CopyDirectory(saved, current, null);
+                else { Directory.CreateDirectory(Path.Combine(DataDir, "electron-userdata")); File.Copy(saved, current, true); }
+            }
+        }
+
+        // ---------------------------------------------------------------- state & backups
+
+        public void WriteState(string version, string previous, string source)
+        {
+            Directory.CreateDirectory(ToolsDir);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\r\n");
+            sb.Append("  \"version\": ").Append(Json(version)).Append(",\r\n");
+            sb.Append("  \"previousVersion\": ").Append(previous == null ? "null" : Json(previous)).Append(",\r\n");
+            sb.Append("  \"source\": ").Append(Json(source)).Append(",\r\n");
+            sb.Append("  \"installedAt\": ").Append(Json(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))).Append("\r\n");
+            sb.Append("}\r\n");
+            File.WriteAllText(StateFile, sb.ToString(), new UTF8Encoding(false));
+        }
+
+        public string GetStateValue(string key)
+        {
+            if (!File.Exists(StateFile)) return null;
+            try
+            {
+                string text = File.ReadAllText(StateFile, Encoding.UTF8);
+                Match m = Regex.Match(text, "\"" + key + "\"\\s*:\\s*\"([^\"]*)\"");
+                return m.Success ? m.Groups[1].Value : null;
+            }
+            catch { return null; }
+        }
+
+        // Backup names end in a date-time stamp; the newest stamp comes first.
+        public List<string> GetBackups(string pattern)
+        {
+            List<string> list = new List<string>();
+            if (!Directory.Exists(BackupDir)) return list;
+            foreach (string dir in Directory.GetDirectories(BackupDir, pattern)) list.Add(dir);
+            list.Sort(delegate (string a, string b) { return string.CompareOrdinal(StampOf(b), StampOf(a)); });
+            return list;
+        }
+
+        private static string StampOf(string dir)
+        {
+            string name = Path.GetFileName(dir);
+            string[] parts = name.Split('-');
+            if (parts.Length < 2) return name;
+            return parts[parts.Length - 2] + "-" + parts[parts.Length - 1];
+        }
+
+        public bool HasAppBackup()
+        {
+            return GetBackups("App-*").Count > 0;
+        }
+
+        // Keeps only the newest backup pair so the folder does not grow without limit.
+        private void PruneBackups(string[] keep)
+        {
+            foreach (string dir in GetBackups("*"))
+            {
+                string name = Path.GetFileName(dir);
+                if (keep != null && Array.IndexOf(keep, name) >= 0) continue;
+                Say("Eski yedek siliniyor: " + name);
+                RemoveTree(dir);
+            }
+        }
+
+        // ---------------------------------------------------------------- running application
+
+        public bool AppRunning()
+        {
+            string prefix = AppDir.TrimEnd('\\') + "\\";
+            Process[] processes = Process.GetProcessesByName(AppProcessName);
+            foreach (Process p in processes)
+            {
+                try
+                {
+                    string path = p.MainModule.FileName;
+                    if (path != null && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                catch { }
+                finally { try { p.Dispose(); } catch { } }
+            }
+            return false;
+        }
+
+        private void WaitForAppClose(bool autoYes)
+        {
+            if (!AppRunning()) return;
+            if (autoYes) throw new ToolException("DeepSeek Harness şu anda çalışıyor. Önce uygulamayı sistem tepsisinden kapatın.");
+            Say("DeepSeek Harness çalışıyor. Lütfen sistem tepsisindeki simgeden \"Quit DeepSeek Harness\" ile kapatın.");
+            Say("Kapatılınca işlem devam eder.");
+            while (AppRunning()) Thread.Sleep(2000);
+            Thread.Sleep(2000);
+        }
+
+        // ---------------------------------------------------------------- download
+
+        private void DownloadFile(string url, string target, Feed feed)
+        {
+            string partial = target + ".partial";
+            try { if (File.Exists(target)) File.Delete(target); } catch { }
+            Exception last = null;
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    try { if (File.Exists(partial)) File.Delete(partial); } catch { }
+                    HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+                    request.Method = "GET";
+                    request.UserAgent = "DSH-Portable/" + ManagerVersion;
+                    request.Timeout = 60000;
+                    request.ReadWriteTimeout = 120000;
+                    request.AllowAutoRedirect = true;
+                    ReportProgress(0);
+                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    {
+                        long total = response.ContentLength;
+                        if (total <= 0 && feed != null && !string.IsNullOrEmpty(feed.Size))
+                        {
+                            long declared;
+                            if (long.TryParse(feed.Size, out declared)) total = declared;
+                        }
+                        using (Stream input = response.GetResponseStream())
+                        using (FileStream output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buffer = new byte[65536];
+                            long done = 0;
+                            int lastPercent = -1;
+                            int n;
+                            while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                output.Write(buffer, 0, n);
+                                done += n;
+                                if (total > 0)
+                                {
+                                    int percent = (int)Math.Min(100, done * 100 / total);
+                                    if (percent != lastPercent) { lastPercent = percent; ReportProgress(percent); }
+                                }
+                            }
+                        }
+                    }
+                    try { if (File.Exists(target)) File.Delete(target); } catch { }
+                    File.Move(partial, target);
+                    ReportProgress(100);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    try { if (File.Exists(partial)) File.Delete(partial); } catch { }
+                    if (attempt < 3) Thread.Sleep(2000);
+                }
+            }
+            throw new ToolException("İndirme başarısız: " + (last != null ? last.Message : "bilinmeyen hata"));
+        }
+
+        // ---------------------------------------------------------------- install / update
+
+        public void Update(string installerFile, bool checkOnly, bool autoYes)
+        {
+            EnterOperation();
+            try { UpdateCore(installerFile, checkOnly, autoYes); }
+            finally { LeaveOperation(); }
+        }
+
+        private void UpdateCore(string installerFile, bool checkOnly, bool autoYes)
+        {
+            string installed = IsInstalled() ? GetAppVersion(AppDir) : null;
+            Say("Kurulu sürüm: " + (installed ?? "(uygulama dosyaları eksik)"));
+            string installedAt = GetStateValue("installedAt");
+            if (!string.IsNullOrEmpty(installedAt)) Say("Kurulum tarihi: " + installedAt);
+
+            Feed feed = null, feedEntry = null;
+            string installer = null;
+            string version = null;
+            if (!string.IsNullOrEmpty(installerFile))
+            {
+                if (!File.Exists(installerFile)) throw new ToolException("Dosya bulunamadı: " + installerFile);
+                installer = Path.GetFullPath(installerFile);
+                version = GetInstallerVersion(installer);
+                if (string.IsNullOrEmpty(version)) throw new ToolException("Bu dosya DeepSeek Harness kurulum paketi gibi görünmüyor.");
+                Say("Verilen kurulum paketi: " + version);
+                try
+                {
+                    feed = ReadFeed(GetFeedUrl());
+                    FileInfo same = new FileInfo(installer);
+                    if (feed.Version == version && same.Length.ToString(CultureInfo.InvariantCulture) == feed.Size) feedEntry = feed;
+                }
+                catch (Exception) { Say("UYARI: Resmî güncelleme kaynağına ulaşılamadı; yalnızca imza kontrolü yapılacak."); }
+            }
+            else
+            {
+                Say("Resmî güncelleme kaynağı kontrol ediliyor...");
+                feed = ReadFeed(GetFeedUrl());
+                Say("Resmî kaynaktaki son sürüm: " + feed.Version);
+                if (installed != null && !VersionNewer(feed.Version, installed))
+                {
+                    Say("Kullandığınız sürüm güncel. Yeni bir sürüm indirilmedi.");
+                    return;
+                }
+                if (checkOnly)
+                {
+                    Say("Yeni sürüm var: " + feed.Version + ".");
+                    return;
+                }
+                WaitForAppClose(autoYes);
+                if (installed != null && !Confirm(installed + " sürümünden " + feed.Version + " sürümüne güncellensin mi?", autoYes))
+                {
+                    Say("İptal edildi.");
+                    return;
+                }
+                feedEntry = feed;
+                Directory.CreateDirectory(UpdatesDir);
+                installer = Path.Combine(UpdatesDir, Path.GetFileName(new Uri(feed.Url).AbsolutePath));
+                Say("İndiriliyor: " + feed.Url);
+                DownloadFile(feed.Url, installer, feed);
+                ReportProgress(-1);
+            }
+
+            version = VerifyInstaller(installer, feedEntry);
+            if (!string.IsNullOrEmpty(installerFile) && checkOnly) return;
+            WaitForAppClose(autoYes);
+            if (!string.IsNullOrEmpty(installerFile) && !Confirm((installed ?? "(kurulu değil)") + " sürümü " + version + " sürümüyle değiştirilsin mi? (Verileriniz korunur)", autoYes))
+            {
+                Say("İptal edildi.");
+                return;
+            }
+
+            WaitForAppClose(autoYes);
+            EnsureTools();
+            if (!File.Exists(Extractor)) throw new ToolException("Tools\\dsh-7za.exe bulunamadı.");
+            Directory.CreateDirectory(BackupDir);
+            Directory.CreateDirectory(UpdatesDir);
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string backupData = "Data-before-" + version + "-" + stamp;
+
+            Say("Verileriniz yedekleniyor...");
+            BackupData(backupData);
+            ExpandInstaller(installer, StagingDir);
+            AssertAppTree(StagingDir, version);
+
+            Say("Uygulama dosyaları değiştiriliyor...");
+            bool moved = false;
+            string backupApp = null;
+            if (Directory.Exists(AppDir))
+            {
+                backupApp = "App-" + (installed ?? "bilinmiyor") + "-" + stamp;
+                MoveDirectory(AppDir, Path.Combine(BackupDir, backupApp));
+                moved = true;
+            }
+            try
+            {
+                MoveDirectory(StagingDir, AppDir);
+                AssertAppTree(AppDir, version);
+            }
+            catch (Exception ex)
+            {
+                try { if (Directory.Exists(AppDir)) RemoveTree(AppDir); } catch { }
+                if (moved) { try { MoveDirectory(Path.Combine(BackupDir, backupApp), AppDir); } catch { } }
+                throw new ToolException("Değişim sırasında hata; önceki sürüm yeniden yerine kondu, verileriniz değişmedi. " + ex.Message);
+            }
+            if (moved && installed == null)
+            {
+                // The folder that was there is not a working copy; it must not be offered as a rollback target.
+                try { RemoveTree(Path.Combine(BackupDir, backupApp)); } catch { }
+                backupApp = null;
+            }
+            WriteState(version, installed, feedEntry != null ? feedEntry.Url : installer);
+            // Only a file this tool downloaded itself is removed; a user-provided installer stays where it is.
+            if (IsUnder(installer, UpdatesDir)) { try { File.Delete(installer); } catch { } }
+            try { PruneBackups(new string[] { backupApp, backupData }); } catch { }
+            Say("");
+            if (installed == null) Say("Tamam. DeepSeek Harness " + version + " sürümü kuruldu.");
+            else Say("Tamam. DeepSeek Harness " + version + " sürümüne güncellendi; verileriniz yerinde.");
+            if (backupApp != null) Say("Önceki sürüm ve güncelleme öncesi veri yedeği: Backup\\" + backupApp + " ve Backup\\" + backupData);
+        }
+
+        // ---------------------------------------------------------------- rollback
+
+        public void Rollback(bool restoreDataFlag, bool autoYes, bool noData)
+        {
+            EnterOperation();
+            try { RollbackCore(restoreDataFlag, autoYes, noData); }
+            finally { LeaveOperation(); }
+        }
+
+        private void RollbackCore(bool restoreDataFlag, bool autoYes, bool noData)
+        {
+            List<string> backups = GetBackups("App-*");
+            if (backups.Count == 0) throw new ToolException("Geri alınacak önceki sürüm yok (Backup klasöründe uygulama yedeği bulunamadı).");
+            string target = backups[0];
+            string targetVersion = GetAppVersion(target);
+            if (string.IsNullOrEmpty(targetVersion)) throw new ToolException("Yedek bozuk ya da eksik: " + Path.GetFileName(target));
+            // A damaged backup is refused here, before the working copy is touched.
+            AssertAppTree(target, targetVersion);
+            string current = IsInstalled() ? GetAppVersion(AppDir) : null;
+            string stampOfTarget = StampOf(target);
+            string dataBackup = null;
+            List<string> dataBackups = GetBackups("Data-before-*-" + stampOfTarget);
+            if (dataBackups.Count > 0) dataBackup = dataBackups[0];
+
+            Say("Kurulu sürüm: " + (current ?? "(uygulama dosyaları eksik)"));
+            Say("Önceki sürüm: " + targetVersion);
+            WaitForAppClose(autoYes);
+            if (!Confirm("Uygulama " + targetVersion + " sürümüne geri alınsın mı?", autoYes)) { Say("İptal edildi."); return; }
+            bool restore = false;
+            if (!noData && dataBackup != null && Directory.Exists(Path.Combine(dataBackup, "dsh-home")))
+            {
+                if (restoreDataFlag) restore = true;
+                else if (Confirm("Bu sürüme geçerken alınan veri yedeği de geri yüklensin mi? Evet derseniz o günden sonra yapılanlar yedeklenip kenara alınır.", autoYes)) restore = true;
+            }
+
+            WaitForAppClose(autoYes);
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string stateVersion = GetStateValue("version");
+            Say("Uygulama dosyaları geri alınıyor...");
+            string keptApp = null;
+            if (Directory.Exists(AppDir))
+            {
+                keptApp = "App-" + (current ?? "bilinmiyor") + "-" + stamp;
+                MoveDirectory(AppDir, Path.Combine(BackupDir, keptApp));
+            }
+            try
+            {
+                MoveDirectory(target, AppDir);
+                AssertAppTree(AppDir, null);
+            }
+            catch (Exception ex)
+            {
+                string reason = ex.Message;
+                // The copy that failed the check must leave the App folder before the previous one returns.
+                try { if (Directory.Exists(AppDir)) RemoveTree(AppDir); } catch { }
+                if (keptApp == null) throw new ToolException("Geri yükleme başarısız; uygulama dosyaları bulunamadı. " + reason);
+                MoveDirectory(Path.Combine(BackupDir, keptApp), AppDir);
+                throw new ToolException("Geri yükleme başarısız; mevcut sürüm yeniden yerine kondu. " + reason);
+            }
+            if (restore)
+            {
+                Say("Veri yedeği geri yükleniyor...");
+                RestoreData(dataBackup, "Data-after-" + stamp);
+            }
+            WriteState(targetVersion, stateVersion ?? current, "rollback");
+            Say("");
+            Say("Tamam. Şimdi " + targetVersion + " sürümü kurulu.");
+            if (restore) Say("Veriler güncelleme öncesi yedekten geri yüklendi.");
+            if (keptApp != null) Say("Değiştirdiğiniz sürüm yedek olarak duruyor: Backup\\" + keptApp);
+        }
+
+        // ---------------------------------------------------------------- launch
+
+        // The bundled package manager records two absolute paths after installing a plugin. Once this folder
+        // has moved to another drive or folder those paths are stale and every later plugin operation fails.
+        // Re-point them here, before the application starts; this only touches files inside Data.
+        private void RepairModulesYaml(string dshHome, string storeDir)
+        {
+            string profileDir = Path.Combine(dshHome, @"profiles\desktop");
+            string file = Path.Combine(profileDir, @"node_modules\.modules.yaml");
+            if (!File.Exists(file)) return;
+            string text;
+            try { text = File.ReadAllText(file, Encoding.UTF8); } catch { return; }
+            bool changed = false;
+            string pattern = "\"{0}\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"";
+            Match store = Regex.Match(text, string.Format(CultureInfo.InvariantCulture, pattern, "storeDir"));
+            if (store.Success)
+            {
+                string current = JsonUnescape(store.Groups[1].Value);
+                string leaf = Path.GetFileName(current.TrimEnd('\\'));
+                if (Regex.IsMatch(leaf, @"^v\d+$"))
+                {
+                    string expected = Path.Combine(storeDir, leaf);
+                    if (!SamePath(current, expected)) { text = text.Replace(store.Value, "\"storeDir\": " + Json(expected)); changed = true; }
+                }
+            }
+            Match virtualStore = Regex.Match(text, string.Format(CultureInfo.InvariantCulture, pattern, "virtualStoreDir"));
+            if (virtualStore.Success)
+            {
+                string current = JsonUnescape(virtualStore.Groups[1].Value);
+                string expected = Path.Combine(profileDir, @"node_modules\.pnpm");
+                if (!SamePath(current, expected)) { text = text.Replace(virtualStore.Value, "\"virtualStoreDir\": " + Json(expected)); changed = true; }
+            }
+            if (changed)
+            {
+                string temp = file + ".portable-tmp";
+                try
+                {
+                    File.WriteAllText(temp, text, new UTF8Encoding(false));
+                    File.Copy(temp, file, true);
+                    File.Delete(temp);
+                }
+                catch { }
+            }
+        }
+
+        // The default workspace is an ordinary folder in Documents (official behaviour). After a Windows
+        // reinstall it is gone while the session list still names it, so recreate it empty when needed.
+        private void EnsureDefaultWorkspace(string dshHome)
+        {
+            string registry = Path.Combine(dshHome, @"storages\workspace.json");
+            if (!File.Exists(registry)) return;
+            string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrEmpty(documents)) return;
+            string defaultWorkspace = Path.Combine(Path.Combine(documents, "deepseek-harness"), "default-workspace");
+            if (Directory.Exists(defaultWorkspace)) return;
+            try
+            {
+                string text = File.ReadAllText(registry, Encoding.UTF8);
+                if (text.IndexOf(defaultWorkspace.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) >= 0) Directory.CreateDirectory(defaultWorkspace);
+            }
+            catch { }
+        }
+
+        private void SetProtocolHandler()
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\dsh"))
+            {
+                if (key == null) return;
+                key.SetValue("", "URL:dsh");
+                key.SetValue("URL Protocol", "");
+            }
+            using (RegistryKey command = Registry.CurrentUser.CreateSubKey(@"Software\Classes\dsh\shell\open\command"))
+            {
+                if (command == null) return;
+                command.SetValue("", "\"" + ExePath + "\" \"%1\"");
+            }
+        }
+
+        // The application registers dsh:// to its own exe on every launch (sometimes several seconds into
+        // start-up); keep pointing the link back at this manager for a while so such links stay inside the
+        // portable folder. Returns the worker so a console-mode launch can stay alive until it has finished.
+        private Thread StartProtocolWatcher()
+        {
+            Thread watcher = new Thread(delegate ()
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    Thread.Sleep(2000);
+                    try { SetProtocolHandler(); } catch { }
+                }
+            });
+            // In console mode the process ends when Main returns, so the host thread must be foreground.
+            watcher.IsBackground = !CliMode;
+            watcher.Start();
+            return watcher;
+        }
+
+        public Process Launch(string[] extraArgs)
+        {
+            string exe = Path.Combine(AppDir, AppExeName);
+            if (!File.Exists(exe)) throw new ToolException("Uygulama henüz kurulu değil. Önce kurun (Kur düğmesi ya da --install).");
+            if (!IsInstalled()) throw new ToolException("Uygulama dosyaları eksik ya da bozuk. Kur (ya da Güncelle) ile yeniden kurun.");
+            string dshHome = Path.Combine(DataDir, "dsh-home");
+            string userData = Path.Combine(DataDir, "electron-userdata");
+            string storeDir = Path.Combine(DataDir, "pnpm-store");
+            Directory.CreateDirectory(dshHome);
+            Directory.CreateDirectory(userData);
+            Directory.CreateDirectory(storeDir);
+            RepairModulesYaml(dshHome, storeDir);
+            EnsureDefaultWorkspace(dshHome);
+            RefreshStaleShortcuts();
+
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = exe;
+            info.WorkingDirectory = AppDir;
+            info.UseShellExecute = false;
+            info.EnvironmentVariables["DSH_HOME"] = dshHome;
+            info.EnvironmentVariables["PNPM_CONFIG_STORE_DIR"] = storeDir;
+            info.EnvironmentVariables["PNPM_CONFIG_CACHE_DIR"] = Path.Combine(DataDir, "pnpm-cache");
+            info.EnvironmentVariables["PNPM_CONFIG_STATE_DIR"] = Path.Combine(DataDir, "pnpm-state");
+            StringBuilder args = new StringBuilder();
+            args.Append("--user-data-dir=\"").Append(userData).Append("\"");
+            if (extraArgs != null)
+            {
+                foreach (string arg in extraArgs) args.Append(' ').Append(QuoteArg(arg));
+            }
+            info.Arguments = args.ToString();
+            Process process = Process.Start(info);
+            Thread watcher = StartProtocolWatcher();
+            if (CliMode) watcher.Join();
+            return process;
+        }
+
+        // ---------------------------------------------------------------- shortcut
+
+        private void WriteShortcut(string lnkPath)
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) throw new ToolException("Windows komut kabuğu (WScript.Shell) bulunamadı.");
+            dynamic shell = Activator.CreateInstance(shellType);
+            dynamic link = shell.CreateShortcut(lnkPath);
+            link.TargetPath = ExePath;
+            link.Arguments = "--launch";
+            link.WorkingDirectory = Root;
+            link.IconLocation = ExePath + ",0";
+            link.Description = "DeepSeek Harness (Taşınabilir)";
+            link.Save();
+            try { Marshal.FinalReleaseComObject(link); Marshal.FinalReleaseComObject(shell); } catch { }
+        }
+
+        // mode: null/"all" = desktop + Start menu, "desktop", "startmenu"
+        public List<string> CreateShortcuts(string mode)
+        {
+            string m = string.IsNullOrEmpty(mode) ? "all" : mode.Trim().ToLowerInvariant();
+            bool desktop = m == "all" || m == "desktop";
+            bool startMenu = m == "all" || m == "startmenu";
+            if (!desktop && !startMenu) throw new ToolException("Kısayol hedefi anlaşılmadı: " + mode + " (desktop ya da startmenu olmalı).");
+            if (!IsInstalled()) throw new ToolException("Uygulama henüz kurulu değil. Kısayol yalnızca kurulumdan sonra oluşturulabilir; önce kurun.");
+            List<string> created = new List<string>();
+            if (desktop)
+            {
+                string dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    string path = Path.Combine(dir, "DeepSeek Harness.lnk");
+                    WriteShortcut(path);
+                    created.Add(path);
+                }
+            }
+            if (startMenu)
+            {
+                string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                if (!string.IsNullOrEmpty(programs))
+                {
+                    string dir = Path.Combine(programs, "DeepSeek Harness");
+                    Directory.CreateDirectory(dir);
+                    string path = Path.Combine(dir, "DeepSeek Harness.lnk");
+                    WriteShortcut(path);
+                    created.Add(path);
+                }
+            }
+            foreach (string path in created) Say("Kısayol oluşturuldu: " + path);
+            return created;
+        }
+
+        // A shortcut created before the folder was moved still names the old place. When its target is gone,
+        // point the shortcut at this manager again.
+        public void RefreshStaleShortcuts()
+        {
+            try
+            {
+                List<string> candidates = new List<string>();
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (!string.IsNullOrEmpty(desktop)) candidates.Add(Path.Combine(desktop, "DeepSeek Harness.lnk"));
+                string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                if (!string.IsNullOrEmpty(programs)) candidates.Add(Path.Combine(Path.Combine(programs, "DeepSeek Harness"), "DeepSeek Harness.lnk"));
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                dynamic shell = Activator.CreateInstance(shellType);
+                foreach (string lnk in candidates)
+                {
+                    if (!File.Exists(lnk)) continue;
+                    string target = null;
+                    try { dynamic existing = shell.CreateShortcut(lnk); target = existing.TargetPath; try { Marshal.FinalReleaseComObject(existing); } catch { } }
+                    catch { continue; }
+                    if (string.IsNullOrEmpty(target)) continue;
+                    if (!string.Equals(Path.GetFileName(target), "DSH-Portable.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (SamePath(target, ExePath)) continue;
+                    if (File.Exists(target)) continue;
+                    WriteShortcut(lnk);
+                    Say("Kısayol güncellendi: " + lnk);
+                }
+                try { Marshal.FinalReleaseComObject(shell); } catch { }
+            }
+            catch { }
+        }
+    }
+
+    // -------------------------------------------------------------------- window
+
+    internal static class Theme
+    {
+        public static readonly Color WindowBg = Color.FromArgb(24, 25, 28);
+        public static readonly Color TitleText = Color.FromArgb(242, 244, 247);
+        public static readonly Color Muted = Color.FromArgb(139, 144, 153);
+        public static readonly Color Muted2 = Color.FromArgb(112, 118, 127);
+        public static readonly Color StatusText = Color.FromArgb(237, 239, 242);
+        public static readonly Color CardBg = Color.FromArgb(30, 32, 36);
+        public static readonly Color CardBorder = Color.FromArgb(46, 49, 55);
+        public static readonly Color Accent = Color.FromArgb(77, 107, 254);
+        public static readonly Color AccentHot = Color.FromArgb(96, 123, 255);
+        public static readonly Color AccentDown = Color.FromArgb(66, 92, 224);
+        public static readonly Color Ok = Color.FromArgb(63, 185, 80);
+        public static readonly Color Warn = Color.FromArgb(227, 160, 8);
+        public static readonly Color Neutral = Color.FromArgb(107, 114, 128);
+
+        public static GraphicsPath Round(Rectangle r, int diameter)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = Math.Max(1, Math.Min(diameter, Math.Min(r.Width, r.Height)));
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    // A button is still the standard Windows button control (keyboard and accessibility behave normally);
+    // only its painting is replaced so it follows the dark look.
+    internal sealed class FlatButton : Button
+    {
+        private bool primary;
+        private bool hot;
+        private bool down;
+
+        public FlatButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            UseVisualStyleBackColor = false;
+            Cursor = Cursors.Hand;
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+            TabStop = true;
+        }
+
+        public bool Primary
+        {
+            get { return primary; }
+            set { if (primary != value) { primary = value; Invalidate(); } }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hot = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { hot = false; down = false; Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Color parentBg = Parent != null ? Parent.BackColor : Theme.WindowBg;
+            g.Clear(parentBg);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            int radius = 9;
+            Color bg, border, text;
+            if (primary)
+            {
+                if (!Enabled) { bg = Color.FromArgb(37, 44, 78); border = Color.FromArgb(46, 54, 92); text = Color.FromArgb(118, 128, 168); }
+                else
+                {
+                    bg = down ? Theme.AccentDown : (hot ? Theme.AccentHot : Theme.Accent);
+                    border = bg;
+                    text = Color.White;
+                }
+            }
+            else
+            {
+                if (!Enabled) { bg = Color.FromArgb(29, 31, 35); border = Color.FromArgb(40, 43, 48); text = Color.FromArgb(92, 97, 105); }
+                else
+                {
+                    bg = down ? Color.FromArgb(30, 33, 37) : (hot ? Color.FromArgb(48, 52, 59) : Color.FromArgb(38, 41, 46));
+                    border = Color.FromArgb(58, 62, 70);
+                    text = Color.FromArgb(230, 232, 236);
+                }
+            }
+            using (GraphicsPath path = Theme.Round(r, radius))
+            {
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, path);
+                using (Pen p = new Pen(border)) g.DrawPath(p, path);
+                if (Focused && ShowFocusCues)
+                {
+                    Rectangle fr = Rectangle.Inflate(r, -4, -4);
+                    using (GraphicsPath fp = Theme.Round(fr, Math.Max(4, radius - 3)))
+                    using (Pen dot = new Pen(Color.FromArgb(170, text))) { dot.DashStyle = DashStyle.Dot; g.DrawPath(dot, fp); }
+                }
+            }
+            TextRenderer.DrawText(g, Text, Font, r, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+    }
+
+    internal sealed class DotControl : Control
+    {
+        private Color dotColor = Theme.Neutral;
+
+        public DotControl()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = false;
+        }
+
+        public Color DotColor
+        {
+            get { return dotColor; }
+            set { dotColor = value; Invalidate(); }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.Clear(Parent != null ? Parent.BackColor : Theme.WindowBg);
+            using (SolidBrush b = new SolidBrush(dotColor)) e.Graphics.FillEllipse(b, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    internal sealed class ProgressBarEx : Control
+    {
+        private int value;
+        private bool marquee;
+        private int marqueePos;
+        private System.Windows.Forms.Timer timer;
+
+        public ProgressBarEx()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            TabStop = false;
+            Height = 6;
+        }
+
+        public int Value
+        {
+            get { return value; }
+            set { int v = Math.Max(0, Math.Min(100, value)); if (v != this.value) { this.value = v; Invalidate(); } }
+        }
+
+        public bool Marquee
+        {
+            get { return marquee; }
+            set
+            {
+                if (marquee == value) return;
+                marquee = value;
+                if (marquee)
+                {
+                    if (timer == null) { timer = new System.Windows.Forms.Timer(); timer.Interval = 30; timer.Tick += delegate { marqueePos = (marqueePos + 3) % 160; Invalidate(); }; }
+                    marqueePos = 0;
+                    timer.Start();
+                }
+                else if (timer != null) timer.Stop();
+                Invalidate();
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && timer != null) { timer.Stop(); timer.Dispose(); timer = null; }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.WindowBg);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int h = Math.Max(4, Height);
+            Rectangle track = new Rectangle(0, 0, Width - 1, h - 1);
+            int radius = h;
+            using (GraphicsPath tp = Theme.Round(track, radius))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(40, 43, 49))) g.FillPath(tb, tp);
+            Rectangle fill;
+            if (marquee)
+            {
+                int seg = Math.Max(Width / 4, 28);
+                int x = marqueePos * (Width + seg) / 160 - seg;
+                int left = Math.Max(0, x);
+                int right = Math.Min(Width - 1, x + seg);
+                if (right - left < 4) return;
+                fill = new Rectangle(left, 0, right - left, h - 1);
+            }
+            else
+            {
+                int w = (int)((long)(Width - 1) * value / 100);
+                if (w < 3) return;
+                fill = new Rectangle(0, 0, Math.Max(w, radius), h - 1);
+                if (fill.Width > Width - 1) fill.Width = Width - 1;
+            }
+            using (GraphicsPath fp = Theme.Round(fill, radius))
+            using (SolidBrush fb = new SolidBrush(Theme.Accent)) g.FillPath(fb, fp);
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        private readonly Engine engine;
+        private readonly float scale;
+        private PictureBox iconBox;
+        private Label titleLabel, subtitleLabel, statusLabel, detailLabel, footerLabel;
+        private DotControl dot;
+        private ProgressBarEx progress;
+        private Panel logPanel;
+        private TextBox logBox;
+        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut;
+        private bool busy;
+        private string installedVersion;
+        private string feedVersion;
+        private bool feedOk;
+        private string checkError;
+
+        public MainForm(Engine engine)
+        {
+            this.engine = engine;
+            scale = 1f;
+            try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = Math.Max(1f, g.DpiX / 96f); } catch { }
+            engine.Log = delegate (string text) { AppendLog(text); };
+            engine.Progress = delegate (int percent) { SetProgress(percent); };
+            engine.ConfirmHandler = delegate (string question)
+            {
+                return MessageBox.Show(this, question + "\r\n\r\nDevam edilsin mi?", "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            };
+            BuildUi();
+            Shown += delegate { try { engine.RefreshStaleShortcuts(); } catch { } StartCheck(); };
+        }
+
+        private int S(int value) { return (int)Math.Round(value * scale); }
+
+        private Label MakeLabel(string text, float size, FontStyle style, Color color, int x, int y, bool autoSize)
+        {
+            Label label = new Label();
+            label.Text = text;
+            label.Font = new Font("Segoe UI", size, style);
+            label.ForeColor = color;
+            label.BackColor = Theme.WindowBg;
+            label.AutoSize = autoSize;
+            label.Location = new Point(S(x), S(y));
+            label.UseMnemonic = false;
+            return label;
+        }
+
+        private void BuildUi()
+        {
+            Text = "DeepSeek Harness — Taşınabilir Yönetici";
+            Font = new Font("Segoe UI", 9F);
+            BackColor = Theme.WindowBg;
+            ForeColor = Theme.StatusText;
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(S(600), S(452));
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            MinimizeBox = true;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            iconBox = new PictureBox();
+            iconBox.Location = new Point(S(22), S(18));
+            iconBox.Size = new Size(S(48), S(48));
+            iconBox.SizeMode = PictureBoxSizeMode.Zoom;
+            iconBox.BackColor = Theme.WindowBg;
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("res.icon"))
+                {
+                    if (s != null)
+                    {
+                        byte[] ico = new byte[s.Length];
+                        int read = 0;
+                        while (read < ico.Length) { int n = s.Read(ico, read, ico.Length - read); if (n <= 0) break; read += n; }
+                        Bitmap logo = IconBitmap(ico, S(48));
+                        if (logo != null) iconBox.Image = logo;
+                    }
+                }
+            }
+            catch { }
+            Controls.Add(iconBox);
+
+            titleLabel = MakeLabel("DeepSeek Harness", 15F, FontStyle.Bold, Theme.TitleText, 84, 14, true);
+            Controls.Add(titleLabel);
+            subtitleLabel = MakeLabel("Taşınabilir Yönetici", 9F, FontStyle.Regular, Theme.Muted, 86, 44, true);
+            Controls.Add(subtitleLabel);
+
+            dot = new DotControl();
+            dot.Location = new Point(S(22), S(98));
+            dot.Size = new Size(S(10), S(10));
+            Controls.Add(dot);
+            statusLabel = MakeLabel("Sürüm kontrol ediliyor…", 10.5F, FontStyle.Bold, Theme.StatusText, 40, 89, true);
+            Controls.Add(statusLabel);
+            detailLabel = MakeLabel("", 8.75F, FontStyle.Regular, Theme.Muted, 40, 113, false);
+            detailLabel.Size = new Size(S(538), S(20));
+            detailLabel.AutoEllipsis = true;
+            Controls.Add(detailLabel);
+
+            progress = new ProgressBarEx();
+            progress.Location = new Point(S(22), S(142));
+            progress.Size = new Size(S(556), S(6));
+            Controls.Add(progress);
+
+            btnMain = new FlatButton();
+            btnMain.Location = new Point(S(22), S(162));
+            btnMain.Size = new Size(S(172), S(36));
+            btnMain.Click += delegate { OnMain(); };
+            Controls.Add(btnMain);
+
+            btnLaunch = new FlatButton();
+            btnLaunch.Location = new Point(S(202), S(162));
+            btnLaunch.Size = new Size(S(126), S(36));
+            btnLaunch.Text = "Başlat";
+            btnLaunch.Click += delegate { OnLaunch(); };
+            Controls.Add(btnLaunch);
+
+            btnRollback = new FlatButton();
+            btnRollback.Location = new Point(S(336), S(162));
+            btnRollback.Size = new Size(S(112), S(36));
+            btnRollback.Text = "Geri Al";
+            btnRollback.Click += delegate { OnRollback(); };
+            Controls.Add(btnRollback);
+
+            btnShortcut = new FlatButton();
+            btnShortcut.Location = new Point(S(456), S(162));
+            btnShortcut.Size = new Size(S(122), S(36));
+            btnShortcut.Text = "Kısayol";
+            btnShortcut.Click += delegate { OnShortcut(); };
+            Controls.Add(btnShortcut);
+
+            logPanel = new Panel();
+            logPanel.Location = new Point(S(22), S(212));
+            logPanel.Size = new Size(S(556), S(204));
+            logPanel.BackColor = Theme.WindowBg;
+            logPanel.Paint += delegate (object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, logPanel.Width - 1, logPanel.Height - 1);
+                using (GraphicsPath path = Theme.Round(r, 12))
+                {
+                    using (SolidBrush b = new SolidBrush(Theme.CardBg)) e.Graphics.FillPath(b, path);
+                    using (Pen p = new Pen(Theme.CardBorder)) e.Graphics.DrawPath(p, path);
+                }
+            };
+            logBox = new TextBox();
+            logBox.Multiline = true;
+            logBox.ReadOnly = true;
+            logBox.BorderStyle = BorderStyle.None;
+            logBox.BackColor = Theme.CardBg;
+            logBox.ForeColor = Color.FromArgb(203, 208, 216);
+            logBox.Font = new Font("Consolas", 9F);
+            logBox.ScrollBars = ScrollBars.Vertical;
+            logBox.TabStop = false;
+            logBox.HandleCreated += delegate { try { SetWindowTheme(logBox.Handle, "DarkMode_Explorer", null); } catch { } };
+            logBox.Location = new Point(S(14), S(12));
+            logBox.Size = new Size(logPanel.Width - S(26), logPanel.Height - S(24));
+            logPanel.Controls.Add(logBox);
+            Controls.Add(logPanel);
+
+            footerLabel = MakeLabel("Kurulum dosyası yalnızca resmî kaynaktan indirilir; dijital imza ve SHA-512 özeti doğrulanır.", 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
+            Controls.Add(footerLabel);
+
+            UpdateButtons();
+        }
+
+        // The icon frames are PNG-compressed, which Icon.ToBitmap cannot convert; read the frame directly.
+        private static Bitmap IconBitmap(byte[] ico, int size)
+        {
+            if (ico == null || ico.Length < 6) return null;
+            int count = BitConverter.ToInt16(ico, 4);
+            int bestOffset = -1, bestSize = 0, bestDiff = int.MaxValue;
+            for (int i = 0; i < count; i++)
+            {
+                int o = 6 + i * 16;
+                if (o + 16 > ico.Length) break;
+                int w = ico[o] == 0 ? 256 : ico[o];
+                int len = BitConverter.ToInt32(ico, o + 8);
+                int off = BitConverter.ToInt32(ico, o + 12);
+                if (off < 0 || len <= 0 || off + len > ico.Length) continue;
+                int diff = Math.Abs(w - size);
+                if (diff < bestDiff) { bestDiff = diff; bestOffset = off; bestSize = len; }
+            }
+            if (bestOffset < 0) return null;
+            using (MemoryStream ms = new MemoryStream(ico, bestOffset, bestSize))
+            using (Image img = Image.FromStream(ms))
+            {
+                return new Bitmap(img);
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int on = 1;
+                DwmSetWindowAttribute(Handle, 20, ref on, 4);
+                DwmSetWindowAttribute(Handle, 19, ref on, 4);
+            }
+            catch { }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // Closing in the middle of an install/update/rollback would stop the file swap half way.
+            if (busy)
+            {
+                e.Cancel = true;
+                try { detailLabel.Text = "İşlem sürüyor — bitmesini bekleyin."; } catch { }
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape && !busy) { Close(); e.Handled = true; return; }
+            base.OnKeyDown(e);
+        }
+
+        private void AppendLog(string text)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(delegate { AppendLog(text); })); } catch { }
+                return;
+            }
+            if (logBox == null) return;
+            if (text.Length == 0) { if (logBox.TextLength > 0) logBox.AppendText("\r\n"); return; }
+            logBox.AppendText(text + "\r\n");
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.ScrollToCaret();
+        }
+
+        private void SetProgress(int percent)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(delegate { SetProgress(percent); })); } catch { }
+                return;
+            }
+            if (progress == null) return;
+            if (percent < 0) { progress.Marquee = true; }
+            else { progress.Marquee = false; progress.Value = percent; }
+        }
+
+        private void StartCheck()
+        {
+            if (busy) return;
+            busy = true;
+            statusLabel.Text = "Sürüm kontrol ediliyor…";
+            detailLabel.Text = "";
+            dot.DotColor = Theme.Neutral;
+            UpdateButtons();
+            Thread thread = new Thread(delegate ()
+            {
+                CheckResult result = engine.Check(false);
+                try { BeginInvoke(new Action(delegate { OnChecked(result); })); } catch { }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private void OnChecked(CheckResult result)
+        {
+            busy = false;
+            installedVersion = result.Installed;
+            feedVersion = result.FeedVersion;
+            feedOk = result.FeedOk;
+            checkError = result.Error;
+            string installedAt = engine.GetStateValue("installedAt");
+            string feedText = feedOk ? ("Resmî kaynaktaki sürüm: " + feedVersion) : "Sürüm kontrolü yapılamadı — internet bağlantınızı kontrol edin";
+            if (installedVersion == null)
+            {
+                dot.DotColor = feedOk ? Theme.Neutral : Theme.Warn;
+                statusLabel.Text = "DeepSeek Harness kurulu değil";
+                detailLabel.Text = feedOk ? (feedText + " · Kurmak için \"Kur\" düğmesine basın") : feedText;
+            }
+            else if (feedOk && Engine.VersionNewer(feedVersion, installedVersion))
+            {
+                dot.DotColor = Theme.Warn;
+                statusLabel.Text = "Yeni sürüm hazır: " + feedVersion;
+                detailLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncellemek için \"Güncelle\" düğmesine basın";
+            }
+            else if (feedOk)
+            {
+                dot.DotColor = Theme.Ok;
+                statusLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncel";
+                detailLabel.Text = feedText + (string.IsNullOrEmpty(installedAt) ? "" : " · Kurulum: " + installedAt);
+            }
+            else
+            {
+                dot.DotColor = Theme.Warn;
+                statusLabel.Text = "Kurulu sürüm: " + installedVersion;
+                detailLabel.Text = feedText;
+            }
+            UpdateButtons();
+        }
+
+        private void UpdateButtons()
+        {
+            bool installed = installedVersion != null;
+            bool newer = installed && feedOk && Engine.VersionNewer(feedVersion, installedVersion);
+            btnLaunch.Enabled = !busy && installed;
+            btnMain.Enabled = !busy && (!installed || newer || !feedOk);
+            if (!installed) btnMain.Text = (feedOk && feedVersion != null) ? "Kur (" + feedVersion + ")" : "Kur";
+            else if (newer) btnMain.Text = "Güncelle (" + feedVersion + ")";
+            else btnMain.Text = "Güncelle";
+            // The recommended next step is the highlighted one.
+            bool launchIsPrimary = installed && !newer;
+            btnMain.Primary = !launchIsPrimary;
+            btnLaunch.Primary = launchIsPrimary;
+            btnRollback.Enabled = !busy && engine.HasAppBackup();
+            btnShortcut.Enabled = !busy && installed;
+        }
+
+        private void RunOperation(string kind, Action work)
+        {
+            if (busy) return;
+            busy = true;
+            UpdateButtons();
+            if (kind == "install") statusLabel.Text = "Kuruluyor…";
+            else if (kind == "update") statusLabel.Text = "Güncelleniyor…";
+            else if (kind == "rollback") statusLabel.Text = "Geri alınıyor…";
+            dot.DotColor = Theme.Neutral;
+            progress.Marquee = true;
+            Thread thread = new Thread(delegate ()
+            {
+                string error = null;
+                try { work(); }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke(new Action(delegate { OnDone(kind, error); })); } catch { }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private void OnDone(string kind, string error)
+        {
+            busy = false;
+            progress.Marquee = false;
+            progress.Value = 0;
+            if (error != null)
+            {
+                AppendLog("HATA: " + error);
+                MessageBox.Show(this, error, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            else if (kind == "install" || kind == "update")
+            {
+                string installed = Engine.GetAppVersion(engine.AppDir);
+                if (installed != null && MessageBox.Show(this, "DeepSeek Harness " + installed + " hazır.\r\n\r\nŞimdi açılsın mı?", "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    try { engine.Launch(null); AppendLog("Uygulama başlatıldı."); }
+                    catch (Exception ex) { AppendLog("HATA: " + ex.Message); }
+                }
+            }
+            StartCheck();
+        }
+
+        private void OnLaunch()
+        {
+            try { engine.Launch(null); AppendLog("Uygulama başlatıldı."); }
+            catch (Exception ex)
+            {
+                AppendLog("HATA: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void OnMain()
+        {
+            if (installedVersion == null)
+            {
+                RunOperation("install", delegate { engine.Update(null, false, true); });
+                return;
+            }
+            string question = "Kaynak kontrol edilsin ve yeni sürüm varsa güncellensin mi? (Verileriniz korunur)";
+            if (MessageBox.Show(this, question, "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            RunOperation("update", delegate { engine.Update(null, false, true); });
+        }
+
+        private void OnRollback()
+        {
+            RunOperation("rollback", delegate { engine.Rollback(false, false, false); });
+        }
+
+        private void OnShortcut()
+        {
+            try
+            {
+                System.Collections.Generic.List<string> created = engine.CreateShortcuts("all");
+                MessageBox.Show(this, "Kısayol oluşturuldu:\r\n\r\n" + string.Join("\r\n", created.ToArray()), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("HATA: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------- entry point
+
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+            }
+            catch { }
+
+            string mode = null;
+            string installFile = null;
+            bool missingValue = false;
+            string shortcutTarget = null;
+            bool autoYes = false, checkOnly = false, restoreData = false, noData = false;
+            List<string> extra = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                string low = arg.ToLowerInvariant();
+                if (low.StartsWith("dsh:")) { extra.Add(arg); if (mode == null) mode = "launch"; continue; }
+                switch (low)
+                {
+                    case "--install":
+                    case "--update": if (mode == null) mode = "update"; break;
+                    case "--install-file":
+                        if (mode == null) mode = "update";
+                        if (i + 1 < args.Length) installFile = args[++i];
+                        else missingValue = true;
+                        break;
+                    case "--check": if (mode == null) mode = "update"; checkOnly = true; break;
+                    case "--rollback": if (mode == null) mode = "rollback"; break;
+                    case "--restore-data": restoreData = true; break;
+                    case "--no-data": noData = true; break;
+                    case "--launch": if (mode == null) mode = "launch"; break;
+                    case "--shortcut":
+                        if (mode == null) mode = "shortcut";
+                        if (i + 1 < args.Length && !args[i + 1].StartsWith("-")) shortcutTarget = args[++i];
+                        break;
+                    case "-y":
+                    case "--yes": autoYes = true; break;
+                    default: break;
+                }
+            }
+
+            Engine engine = new Engine();
+            if (missingValue)
+            {
+                engine.CliMode = true;
+                engine.AttachConsole();
+                engine.Say("HATA: --install-file seçeneği için kurulum dosyasının yolu gerekli.");
+                return 2;
+            }
+            if (mode != null)
+            {
+                engine.CliMode = true;
+                engine.AttachConsole();
+                try
+                {
+                    if (mode == "update") engine.Update(installFile, checkOnly, autoYes);
+                    else if (mode == "rollback") engine.Rollback(restoreData, autoYes, noData);
+                    else if (mode == "launch") engine.Launch(extra.ToArray());
+                    else if (mode == "shortcut") engine.CreateShortcuts(shortcutTarget);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    engine.Say("HATA: " + ex.Message);
+                    return 1;
+                }
+            }
+
+            // One manager window per folder; the window itself never changes files while idle.
+            Mutex guiLock = null;
+            bool createdNew = true;
+            try { guiLock = new Mutex(true, "Local\\DSHPortableGui_" + Engine.RootKey(engine.Root), out createdNew); }
+            catch { guiLock = null; createdNew = true; }
+            if (!createdNew)
+            {
+                try { MessageBox.Show("DeepSeek Harness Yöneticisi bu klasör için zaten açık. Açık olan pencereyi kullanın.", "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information); } catch { }
+                return 0;
+            }
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm(engine));
+            }
+            finally
+            {
+                if (guiLock != null) { try { guiLock.ReleaseMutex(); } catch { } try { guiLock.Dispose(); } catch { } }
+            }
+            return 0;
+        }
+    }
+}

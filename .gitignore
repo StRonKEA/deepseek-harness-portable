@@ -1,0 +1,11 @@
+# Build output
+dist/
+src/res/*.gz
+*.out
+*.err
+
+# Local / editor files
+.vs/
+*.user
+*.suo
+Thumbs.db

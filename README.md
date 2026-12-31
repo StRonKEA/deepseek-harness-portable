@@ -138,9 +138,9 @@ docs\screenshots\          Ekran görüntüleri
 
 - **Veri yerleşimi**: Paketlenmiş Electron uygulamasında `DSH_DESKTOP_USER_DATA_DIR` yalnızca geliştirme
   başlatıcısında okunur; yönetici Electron'un `--user-data-dir` anahtarını ve `DSH_HOME` ortam değişkenini kullanır.
-  Ayrıca `DSH_SESSIONS_DIR`, `MNEMON_DATA_DIR`, `MNEMON_CLI_PATH`, `AGENT_COMPARE_HOME`, `BILI_CONFIG_FILE` ve
-  `BILI_SESSIONS_DIR` değişkenlerini `DSH_HOME` altına göre hesaplar; eklentiler sabit dizin kullanmaz ve klasör
-  taşındığında verilerini bulmaya devam eder.
+  Ayrıca `DSH_SESSIONS_DIR`, `MNEMON_DATA_DIR`, `MNEMON_CLI_PATH`, `AGENT_COMPARE_HOME`, `BILI_CONFIG_FILE`,
+  `BILI_SESSIONS_DIR` ve `CRAFT_ANYTHING_ROOT` değişkenlerini `DSH_HOME` altına göre hesaplar; eklentiler sabit
+  dizin kullanmaz ve klasör taşındığında verilerini bulmaya devam eder.
   Paket yöneticisi pnpm 11 ayarları `PNPM_CONFIG_*` değişkenlerinden okur; taşınma sonrası profil içindeki
   `node_modules\.modules.yaml` dosyasındaki mutlak `storeDir`/`virtualStoreDir` yolları başlatmadan önce onarılır.
 - **Güncelleme**: resmî akış (`https://download.deepseek.com/dsh-desk/feeds/win-x64/<stable|develop>.yml` — uygulama
@@ -190,6 +190,8 @@ Bu depodaki sürüm geliştirme sırasında ayrıntılı senaryolarla sınandı 
   `DSH_HOME` altına göre otomatik hesaplar; portable klasör taşındığında eklenti veri yolları korunur.
 - 1.3.4: `MNEMON_CLI_PATH` ve `AGENT_COMPARE_HOME` de `DSH_HOME` altına göre hesaplanır; Mnemon CLI yolu ve
   AgentCompare veri klasörü `!!js` config ifadesi gerektirmez (dsh-mnemon şema doğrulamasıyla uyumlu).
+- 1.3.5: `CRAFT_ANYTHING_ROOT` `DSH_HOME\craft-anything` olarak ayarlanır; Craft Anything CLI ve durum dosyaları
+  kullanıcı ana dizini yerine portable veri klasöründe kalır.
 - Uygulama tarafı ayrıca sahte model ve sahte MCP sunucularıyla sınandı: araç çağrıları, hata kodları, akış
   kopması, onay/ret, ekler, eklenti kur/kaldır, MCP (stdio + HTTP), Skills
 

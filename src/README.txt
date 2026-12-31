@@ -1,6 +1,6 @@
 DeepSeek Harness – Taşınabilir Yönetici (DSH-Portable.exe)
 ===========================================================
-Bu tek dosya (yaklaşık 0,6 MB), DeepSeek Harness'in resmî Windows sürümünü (0.4.0-rc.1)
+Bu tek dosya (yaklaşık 0,6 MB), DeepSeek Harness'in resmî Windows sürümünü
 taşınabilir bir klasöre kurar, günceller, geri alır ve başlatır. Uygulama dosyaları
 (1,2 GB) artık paketle gelmez; yalnızca ilk kurulumda ve güncellemelerde resmî DeepSeek
 sunucusundan indirilir, imzası; kaynak erişilebilirse ayrıca SHA-512 özeti doğrulanır.

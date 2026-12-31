@@ -3,7 +3,7 @@ DeepSeek Harness – Taşınabilir Yönetici (DSH-Portable.exe)
 Bu tek dosya (yaklaşık 0,6 MB), DeepSeek Harness'in resmî Windows sürümünü (0.4.0-rc.1)
 taşınabilir bir klasöre kurar, günceller, geri alır ve başlatır. Uygulama dosyaları
 (1,2 GB) artık paketle gelmez; yalnızca ilk kurulumda ve güncellemelerde resmî DeepSeek
-sunucusundan indirilir, imzası ve SHA-512 özeti doğrulanır.
+sunucusundan indirilir, imzası; kaynak erişilebilirse ayrıca SHA-512 özeti doğrulanır.
 
 KULLANIM
 --------
@@ -52,7 +52,9 @@ Updates\  İndirilen kurulum dosyası ve çıkarma günlüğü (güncelleme sonr
 GÜVENLİK
 --------
 - Kurulum dosyası yalnızca resmî kaynaktan (download.deepseek.com) indirilir (veya sizin
-  verdiğiniz dosya); her seferinde dijital imza (DeepSeek), boyut ve SHA-512 özeti doğrulanır.
+  verdiğiniz dosya); her seferinde dijital imza (DeepSeek), kaynak erişilebilirse boyut ve SHA-512 özeti doğrulanır.
+  Resmî güncelleme akışı geçici olarak yanıt vermezse son başarılı akış bilgisi ya da Updates klasöründe
+  duran, geçerli DeepSeek imzası taşıyan daha yeni resmî kurulum paketi kullanılabilir.
 - Veriler yalnızca bu klasördeki Data içinde tutulur. Paket dışına yazılan tek şey Windows
   geçici klasöründeki geçici dosyalar, "dsh://" bağlantı kaydı ve kısayollardır.
 - API anahtarlarınız resmî uygulamadaki gibi düz metin olarak Data\dsh-home\.credentials.yaml

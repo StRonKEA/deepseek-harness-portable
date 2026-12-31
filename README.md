@@ -19,6 +19,10 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   (DeepSeek), dosya boyutu ve SHA-512 özetini doğrulamadan hiçbir dosyayı değiştirmez.
 - **Güncelleme ve geri alma** — yeni sürümü verileri yedekleyerek değiştirir; geri alma önceki sürüme döner,
   istenirse güncelleme öncesi veri yedeğini de geri yükler. Bozuk yedek değişiklik yapılmadan reddedilir.
+- **Kesintilere dayanıklı güncelleme** — resmî akış geçici olarak yanıt vermezse son başarılı akış bilgisi
+  önbellekten ya da `Updates` içinde duran, imzası doğrulanmış daha yeni bir resmî kurulum paketi kullanılır.
+- **Uzun yollar** — yedekleme ve geri yükleme 260 karakter sınırının ötesindeki dosya yollarını destekleyen
+  Windows `robocopy` aracıyla yapılır.
 - **Taşınabilir veri** — Electron kullanıcı verisi (`--user-data-dir`), `DSH_HOME`, paket yöneticisi deposu
   (`PNPM_CONFIG_*`) ve profil yolları hep klasör içine yönlendirilir; klasör başka diske/bilgisayara taşınınca
   yollar otomatik onarılır.
@@ -77,6 +81,7 @@ README.txt            Kısa kullanım notu (uygulama tarafından yazılır)
 
 - Kurulum dosyası yalnızca resmî kaynaktan (`download.deepseek.com`) indirilir; her seferinde **Authenticode
   imzası (DeepSeek), boyut ve SHA-512** doğrulanır. Kurcalanmış ya da yabancı imzalı dosya reddedilir.
+  Resmî akışa ulaşılamadığında daha önce indirilmiş yerel paket yalnızca geçerli DeepSeek imzası taşıyorsa kullanılır.
 - Çıkarma işi resmî kurulum paketinin içindeki DeepSeek imzalı 7-Zip aracıyla yapılır; bu araç yönetici exe'sine
   gömülüdür.
 - Veriler yalnızca klasördeki `Data` içinde tutulur. Paket dışına yazılanlar: Windows geçici klasöründeki geçici
@@ -126,7 +131,9 @@ docs\screenshots\          Ekran görüntüleri
   önceki sürüm geri konur.
 - **Yedekler**: güncellemeden önce `Data\dsh-home` (önbellek ve çalışma zamanları hariç) ve Electron ayarları
   `Backup\Data-before-*` içine kopyalanır; yalnız en yeni çift saklanır. Geri almada güncel veri silinmez,
-  `Backup\Data-after-*` içine alınır.
+  `Backup\Data-after-*` içine alınır. Kopyalama `robocopy /E` ile yapılır; yarım kalan yedek temizlenir.
+- **Kaynak kesintisi**: başarıyla okunan son akış `Tools\feed-*.yml` olarak saklanır. Akış okunamazsa önce
+  `Updates` içindeki imzası doğrulanmış daha yeni paket, yoksa önbellekteki son sürüm bilgisi kullanılır.
 
 ## Test kapsamı
 

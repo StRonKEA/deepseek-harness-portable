@@ -53,6 +53,7 @@ namespace DshPortable
         public string FeedVersion;
         public string Error;
         public bool FeedOk;
+        public bool Offline;
     }
 
     internal static class Native
@@ -93,7 +94,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.0.0";
+        public const string ManagerVersion = "1.1.0";
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
         private const string AppProcessName = "DeepSeek Harness";
@@ -416,6 +417,13 @@ namespace DshPortable
             {
                 throw new ToolException("Güncelleme kaynağı okunamadı (internet bağlantısı yok ya da sunucuya ulaşılamıyor). İnternet bağlantınızı kontrol edip yeniden deneyin. (" + ex.Message + ")");
             }
+            Feed feed = ParseFeed(text);
+            SaveFeedCache(url, text);
+            return feed;
+        }
+
+        private Feed ParseFeed(string text)
+        {
             // Folded scalars ("url: >-" with the value on the next line) are joined before matching.
             string flat = Regex.Replace(text, @":\s*>-?\s*\r?\n\s+", ": ");
             Feed feed = new Feed();
@@ -426,6 +434,62 @@ namespace DshPortable
             if (string.IsNullOrEmpty(feed.Version) || string.IsNullOrEmpty(feed.Url) || string.IsNullOrEmpty(feed.Sha512))
                 throw new ToolException("Güncelleme kaynağı beklenmeyen bir yanıt verdi.");
             return feed;
+        }
+
+        private string FeedCachePath(string url)
+        {
+            using (SHA1 sha = SHA1.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(url));
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < 8; i++) sb.Append(hash[i].ToString("x2"));
+                return Path.Combine(ToolsDir, "feed-" + sb.ToString() + ".yml");
+            }
+        }
+
+        private void SaveFeedCache(string url, string text)
+        {
+            try
+            {
+                Directory.CreateDirectory(ToolsDir);
+                File.WriteAllText(FeedCachePath(url), text, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private Feed ReadCachedFeed(string url)
+        {
+            try
+            {
+                string path = FeedCachePath(url);
+                if (!File.Exists(path)) return null;
+                return ParseFeed(File.ReadAllText(path, Encoding.UTF8));
+            }
+            catch { return null; }
+        }
+
+        // A previously downloaded installer is only a fallback when it is newer than what is installed
+        // and still carries a valid DeepSeek Authenticode signature.
+        private string FindLatestLocalInstaller(string installed)
+        {
+            if (!Directory.Exists(UpdatesDir)) return null;
+            string bestPath = null;
+            string bestVersion = null;
+            foreach (string path in Directory.GetFiles(UpdatesDir, "deepseek-harness-*-win-x64.exe"))
+            {
+                try
+                {
+                    string version = GetInstallerVersion(path);
+                    if (string.IsNullOrEmpty(version)) continue;
+                    if (installed != null && !VersionNewer(version, installed)) continue;
+                    if (bestVersion != null && !VersionNewer(version, bestVersion)) continue;
+                    if (!IsOfficialSignedInstaller(path)) continue;
+                    bestPath = path;
+                    bestVersion = version;
+                }
+                catch { }
+            }
+            return bestPath;
         }
 
         private static string Match(string text, string pattern)
@@ -453,9 +517,41 @@ namespace DshPortable
             }
             catch (Exception ex)
             {
-                result.Error = ex.Message;
-                result.FeedOk = false;
-                if (log) Say("Sürüm kontrolü yapılamadı: " + ex.Message);
+                string failure = ex.Message;
+                string local = FindLatestLocalInstaller(result.Installed);
+                if (local != null)
+                {
+                    string version = GetInstallerVersion(local);
+                    result.FeedVersion = version;
+                    result.FeedOk = true;
+                    result.Offline = true;
+                    if (log)
+                    {
+                        Say("Resmî güncelleme kaynağına şu an ulaşılamıyor: " + failure);
+                        Say("Daha önce indirilmiş doğrulanmış paket bulundu: " + Path.GetFileName(local) + " (" + version + ")");
+                    }
+                }
+                else
+                {
+                    Feed cached = ReadCachedFeed(GetFeedUrl());
+                    if (cached != null && (result.Installed == null || VersionNewer(cached.Version, result.Installed)))
+                    {
+                        result.FeedVersion = cached.Version;
+                        result.FeedOk = true;
+                        result.Offline = true;
+                        if (log)
+                        {
+                            Say("Resmî güncelleme kaynağına şu an ulaşılamıyor: " + failure);
+                            Say("Önbellekteki son resmî sürüm bilgisi kullanılacak: " + cached.Version);
+                        }
+                    }
+                    else
+                    {
+                        result.Error = failure;
+                        result.FeedOk = false;
+                        if (log) Say("Sürüm kontrolü yapılamadı: " + failure);
+                    }
+                }
             }
             return result;
         }
@@ -554,17 +650,21 @@ namespace DshPortable
 
         private void CopyDirectory(string source, string destination, HashSet<string> excludedDirs)
         {
+            if (!Directory.Exists(source)) throw new ToolException("Kaynak klasör bulunamadı: " + source);
             Directory.CreateDirectory(destination);
-            foreach (string dir in Directory.GetDirectories(source))
+            StringBuilder args = new StringBuilder();
+            args.Append("\"").Append(source.TrimEnd('\\')).Append("\" \"").Append(destination.TrimEnd('\\')).Append("\"");
+            args.Append(" /E /COPY:DAT /DCOPY:T /R:2 /W:1 /XJ /NFL /NDL /NJH /NJS /NP");
+            if (excludedDirs != null)
             {
-                string name = Path.GetFileName(dir);
-                if (excludedDirs != null && excludedDirs.Contains(name)) continue;
-                CopyDirectory(dir, Path.Combine(destination, name), excludedDirs);
+                foreach (string name in excludedDirs)
+                {
+                    if (!string.IsNullOrEmpty(name)) args.Append(" /XD \"").Append(name).Append("\"");
+                }
             }
-            foreach (string file in Directory.GetFiles(source))
-            {
-                File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
-            }
+            // Robocopy understands extended-length paths; the .NET Framework copy APIs stop at 260 characters.
+            int code = RunProcess("robocopy.exe", args.ToString(), null);
+            if (code < 0 || code >= 8) throw new ToolException("Klasör kopyalanamadı (robocopy çıkış kodu " + code + "): " + source);
         }
 
         // ---------------------------------------------------------------- installer verification
@@ -592,14 +692,22 @@ namespace DshPortable
             return result == 0;
         }
 
+        private static bool IsOfficialSignedInstaller(string path)
+        {
+            try
+            {
+                if (!WinVerifyTrustFile(path)) return false;
+                string subject = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)).Subject ?? "";
+                return subject.IndexOf(Publisher, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { return false; }
+        }
+
         public string VerifyInstaller(string path, Feed feed)
         {
             if (!File.Exists(path)) throw new ToolException("Dosya bulunamadı: " + path);
             Say("İmza kontrol ediliyor...");
-            bool valid = WinVerifyTrustFile(path);
-            string subject = "";
-            try { subject = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)).Subject ?? ""; } catch { }
-            if (!valid || subject.IndexOf(Publisher, StringComparison.OrdinalIgnoreCase) < 0)
+            if (!IsOfficialSignedInstaller(path))
                 throw new ToolException("Dosyanın imzası geçerli değil ya da DeepSeek tarafından verilmemiş.");
             FileInfo info = new FileInfo(path);
             string version = GetInstallerVersion(path);
@@ -669,18 +777,27 @@ namespace DshPortable
             string source = Path.Combine(DataDir, "dsh-home");
             if (!Directory.Exists(source)) return;
             string destination = Path.Combine(BackupDir, name);
-            Directory.CreateDirectory(Path.Combine(destination, "electron-userdata"));
-            HashSet<string> excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            excluded.Add("cache");
-            excluded.Add("dsh-runtimes");
-            CopyDirectory(source, Path.Combine(destination, "dsh-home"), excluded);
-            string[] items = new string[] { "desktop", "keybindings.json" };
-            foreach (string item in items)
+            try
             {
-                string from = Path.Combine(DataDir, Path.Combine("electron-userdata", item));
-                string to = Path.Combine(destination, Path.Combine("electron-userdata", item));
-                if (Directory.Exists(from)) { if (Directory.Exists(to)) RemoveTree(to); CopyDirectory(from, to, null); }
-                else if (File.Exists(from)) { Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(from, to, true); }
+                Directory.CreateDirectory(Path.Combine(destination, "electron-userdata"));
+                HashSet<string> excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                excluded.Add("cache");
+                excluded.Add("dsh-runtimes");
+                CopyDirectory(source, Path.Combine(destination, "dsh-home"), excluded);
+                string[] items = new string[] { "desktop", "keybindings.json" };
+                foreach (string item in items)
+                {
+                    string from = Path.Combine(DataDir, Path.Combine("electron-userdata", item));
+                    string to = Path.Combine(destination, Path.Combine("electron-userdata", item));
+                    if (Directory.Exists(from)) { if (Directory.Exists(to)) RemoveTree(to); CopyDirectory(from, to, null); }
+                    else if (File.Exists(from)) { Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(from, to, true); }
+                }
+            }
+            catch
+            {
+                // Never leave a half-written backup that could later look like a valid rollback point.
+                try { if (Directory.Exists(destination)) RemoveTree(destination); } catch { }
+                throw;
             }
         }
 
@@ -899,30 +1016,67 @@ namespace DshPortable
             else
             {
                 Say("Resmî güncelleme kaynağı kontrol ediliyor...");
-                feed = ReadFeed(GetFeedUrl());
-                Say("Resmî kaynaktaki son sürüm: " + feed.Version);
-                if (installed != null && !VersionNewer(feed.Version, installed))
+                try
                 {
-                    Say("Kullandığınız sürüm güncel. Yeni bir sürüm indirilmedi.");
-                    return;
+                    feed = ReadFeed(GetFeedUrl());
                 }
-                if (checkOnly)
+                catch (Exception ex)
                 {
-                    Say("Yeni sürüm var: " + feed.Version + ".");
-                    return;
+                    string failure = ex.Message;
+                    string local = FindLatestLocalInstaller(installed);
+                    if (local != null)
+                    {
+                        installer = local;
+                        version = GetInstallerVersion(local);
+                        Say("UYARI: Resmî güncelleme kaynağına şu an ulaşılamıyor: " + failure);
+                        Say("Daha önce indirilmiş doğrulanmış paket kullanılacak: " + Path.GetFileName(local) + " (" + version + ")");
+                        if (checkOnly)
+                        {
+                            Say("Yeni sürüm var: " + version + ".");
+                            return;
+                        }
+                        WaitForAppClose(autoYes);
+                        if (installed != null && !Confirm(installed + " sürümünden " + version + " sürümüne güncellensin mi?", autoYes))
+                        {
+                            Say("İptal edildi.");
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        Feed cached = ReadCachedFeed(GetFeedUrl());
+                        if (cached == null || (installed != null && !VersionNewer(cached.Version, installed))) throw;
+                        feed = cached;
+                        Say("UYARI: Resmî güncelleme kaynağına şu an ulaşılamıyor: " + failure);
+                        Say("Önbellekteki son resmî sürüm bilgisi kullanılacak: " + feed.Version);
+                    }
                 }
-                WaitForAppClose(autoYes);
-                if (installed != null && !Confirm(installed + " sürümünden " + feed.Version + " sürümüne güncellensin mi?", autoYes))
+                if (feed != null)
                 {
-                    Say("İptal edildi.");
-                    return;
+                    Say("Resmî kaynaktaki son sürüm: " + feed.Version);
+                    if (installed != null && !VersionNewer(feed.Version, installed))
+                    {
+                        Say("Kullandığınız sürüm güncel. Yeni bir sürüm indirilmedi.");
+                        return;
+                    }
+                    if (checkOnly)
+                    {
+                        Say("Yeni sürüm var: " + feed.Version + ".");
+                        return;
+                    }
+                    WaitForAppClose(autoYes);
+                    if (installed != null && !Confirm(installed + " sürümünden " + feed.Version + " sürümüne güncellensin mi?", autoYes))
+                    {
+                        Say("İptal edildi.");
+                        return;
+                    }
+                    feedEntry = feed;
+                    Directory.CreateDirectory(UpdatesDir);
+                    installer = Path.Combine(UpdatesDir, Path.GetFileName(new Uri(feed.Url).AbsolutePath));
+                    Say("İndiriliyor: " + feed.Url);
+                    DownloadFile(feed.Url, installer, feed);
+                    ReportProgress(-1);
                 }
-                feedEntry = feed;
-                Directory.CreateDirectory(UpdatesDir);
-                installer = Path.Combine(UpdatesDir, Path.GetFileName(new Uri(feed.Url).AbsolutePath));
-                Say("İndiriliyor: " + feed.Url);
-                DownloadFile(feed.Url, installer, feed);
-                ReportProgress(-1);
             }
 
             version = VerifyInstaller(installer, feedEntry);
@@ -1648,7 +1802,7 @@ namespace DshPortable
             logPanel.Controls.Add(logBox);
             Controls.Add(logPanel);
 
-            footerLabel = MakeLabel("Kurulum dosyası yalnızca resmî kaynaktan indirilir; dijital imza ve SHA-512 özeti doğrulanır.", 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
+            footerLabel = MakeLabel("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır.", 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
             Controls.Add(footerLabel);
 
             UpdateButtons();
@@ -1760,7 +1914,9 @@ namespace DshPortable
             feedOk = result.FeedOk;
             checkError = result.Error;
             string installedAt = engine.GetStateValue("installedAt");
-            string feedText = feedOk ? ("Resmî kaynaktaki sürüm: " + feedVersion) : "Sürüm kontrolü yapılamadı — internet bağlantınızı kontrol edin";
+            string feedText = feedOk
+                ? (result.Offline ? ("Çevrimdışı doğrulanmış sürüm: " + feedVersion + " · Resmî güncelleme kaynağı şu an yanıt vermiyor") : ("Resmî kaynaktaki sürüm: " + feedVersion))
+                : "Sürüm kontrolü yapılamadı — resmî güncelleme sunucusuna ulaşılamıyor";
             if (installedVersion == null)
             {
                 dot.DotColor = feedOk ? Theme.Neutral : Theme.Warn;
@@ -1771,7 +1927,7 @@ namespace DshPortable
             {
                 dot.DotColor = Theme.Warn;
                 statusLabel.Text = "Yeni sürüm hazır: " + feedVersion;
-                detailLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncellemek için \"Güncelle\" düğmesine basın";
+                detailLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncellemek için \"Güncelle\" düğmesine basın" + (result.Offline ? " · Çevrimdışı doğrulanmış paket kullanılacak" : "");
             }
             else if (feedOk)
             {

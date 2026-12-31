@@ -12,7 +12,9 @@ KULLANIM
 2. Çift tıklayın. Pencere açılınca sürüm durumu görünür:
    - "Kur": resmî sürümü indirir, doğrular, klasöre kurar (internet gerekir, ~313 MB).
    - "Güncelle": yeni resmî sürüm varsa indirir, doğrular, verilerinizi yedekleyip değiştirir.
-   - "Geri Al": önceki sürüme döner; istenirse güncelleme öncesi veri yedeğini de geri yükler.
+   - "Yedekten Yükle": istediğiniz yedek noktasını seçmenizi sağlar. Uygulama dosyalarını,
+     o noktadaki veri yedeğini ya da ikisini birlikte geri yükleyebilirsiniz. Değiştirdiğiniz
+     mevcut sürüm ve geri yüklenecekse mevcut veriler önce yeni bir yedeğe alınır.
    - "Başlat": uygulamayı açar.
    - "Kısayol": (kurulumdan sonra) masaüstüne ve Başlat menüsüne "DeepSeek Harness" kısayolu
      ekler; kısayol yönetici penceresini açmadan uygulamayı doğrudan başlatır. Klasörü
@@ -21,9 +23,12 @@ KULLANIM
    - "EN / TR": sağ üstteki bu düğme arayüzü, yönetici çıktılarını ve hata mesajlarını
      anında İngilizceye ya da Türkçeye çevirir. Tercih Tools\portable-settings.ini içine yazılır;
      ilk açılışta sistemin arayüz dili Türkçe değilse İngilizce başlar.
-   - Sürüm kontrolü pencerenin açılışını bekletmez: kurulu sürüm hemen görünür, resmî kaynak
-     arka planda denetlenir. Bu sırada Başlat kullanılabilir; Güncelle ve Geri Al kontrol
-     bitince açılır.
+   - "Kontrol Et": resmî güncelleme kaynağını hemen, arka planda denetler.
+   - "Teşhis": uygulama dosyalarını, önbelleği, yedekleri ve diski gösteren salt okunur
+     sağlık raporunu açar; isterseniz raporu panoya kopyalayabilirsiniz.
+   - Sürüm kontrolü pencerenin açılışını bekletmez: son başarılı kontrol 15 dakikadan yeniyse
+     sonuç önbellekten anında gösterilir; değilse resmî kaynak arka planda denetlenir. Bu
+     sırada Başlat kullanılabilir; işlem düğmeleri kontrol bitince açılır.
 3. Yönetici izni gerekmez. Bilgisayarda Node.js, Python vb. kurulu olması gerekmez.
 4. Uygulamayı tamamen kapatmak için sağ alttaki sistem tepsisindeki (saat yanı) simgeye
    sağ tıklayıp "Quit DeepSeek Harness" seçin. Penceredeki çarpı sadece gizler; görevler
@@ -39,6 +44,7 @@ DSH-Portable.exe --lang tr|en         Arayüz dilini bu çalıştırma için ge�
 DSH-Portable.exe --rollback           Önceki sürüme döner
     --restore-data                    veri yedeğini de geri yükler
     --no-data                         veri geri yüklemeyi atlar
+DSH-Portable.exe --diagnose           Sağlık raporunu yazdırır (hiçbir dosyayı değiştirmez)
 DSH-Portable.exe --launch             Uygulamayı pencere açmadan başlatır
 DSH-Portable.exe --shortcut [desktop|startmenu]
                                       Kısayol oluşturur (kurulumdan sonra; varsayılan: masaüstü + Başlat menüsü)

@@ -1,7 +1,7 @@
 # DeepSeek Harness — Taşınabilir Yönetici
 
 **DSH-Portable.exe** — DeepSeek Harness Desktop'ı (Windows x64) tek bir klasörde, kurulum ve yönetici izni
-gerekmeden çalıştıran tek dosyalık yönetici (≈ 580 KB). Resmî uygulamayı resmî kaynaktan indirir, imzasını
+gerekmeden çalıştıran tek dosyalık yönetici (≈ 650 KB). Resmî uygulamayı resmî kaynaktan indirir, imzasını
 ve özetini doğrular, taşınabilir klasöre kurar; sonraki açılışlarda sürüm kontrolü, güncelleme, geri alma,
 başlatma, kısayol ve `dsh://` bağlantılarını yönetir. Bütün kullanıcı verileri (oturumlar, API anahtarları,
 ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı) uygulamayla aynı klasördeki
@@ -17,13 +17,19 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   dışında hiçbir şey gerektirmez. Yönetici izni istemez.
 - **Resmî kaynaktan kurulum** — resmî güncelleme akışından (`download.deepseek.com`) indirir; dijital imza
   (DeepSeek), dosya boyutu ve SHA-512 özetini doğrulamadan hiçbir dosyayı değiştirmez.
-- **Güncelleme ve geri alma** — yeni sürümü verileri yedekleyerek değiştirir; geri alma önceki sürüme döner,
-  istenirse güncelleme öncesi veri yedeğini de geri yükler. Bozuk yedek değişiklik yapılmadan reddedilir.
+- **Güncelleme ve seçmeli geri yükleme** — yeni sürümü verileri yedekleyerek değiştirir. **Yedekten Yükle**
+  penceresinde istediğiniz yedek noktasını seçip yalnız uygulamayı, yalnız veriyi ya da ikisini birlikte geri
+  yükleyebilirsiniz. Mevcut sürüm ve veri önce yeni bir yedeğe alınır; bozuk uygulama yedeği değişiklik
+  yapılmadan reddedilir.
 - **Sınırlı yedekleme** — her güncelleme ve geri alma bir zaman damgalı yedek noktası oluşturur (uygulama +
   veri); en yeni **5** nokta saklanır, daha eski noktalar işlem başarıyla bitince otomatik silinir. `Backup`
   klasörüne elle koyduğunuz klasörlere dokunulmaz.
-- **Kesintilere dayanıklı güncelleme** — resmî akış geçici olarak yanıt vermezse son başarılı akış bilgisi
-  önbellekten ya da `Updates` içinde duran, imzası doğrulanmış daha yeni bir resmî kurulum paketi kullanılır.
+- **Hızlı ve kesintilere dayanıklı sürüm kontrolü** — son başarılı kontrol 15 dakikadan yeniyse sonuç açılışta
+  önbellekten anında gösterilir; **Kontrol Et** canlı denetimi zorlar. Resmî akış geçici olarak yanıt vermezse
+  son başarılı kontrol zamanı ve bilinen son sürüm gösterilir; `Updates` içinde imzası doğrulanmış daha yeni
+  bir resmî paket varsa o kullanılabilir.
+- **Teşhis** — **Teşhis** düğmesi uygulama dosyalarının bütünlüğünü, önbelleği, yedek noktalarını ve boş disk
+  alanını gösteren salt okunur bir sağlık raporu açar; rapor panoya kopyalanabilir.
 - **Uzun yollar** — yedekleme ve geri yükleme 260 karakter sınırının ötesindeki dosya yollarını destekleyen
   Windows `robocopy` aracıyla yapılır.
 - **Taşınabilir veri** — Electron kullanıcı verisi (`--user-data-dir`), `DSH_HOME`, paket yöneticisi deposu
@@ -37,8 +43,8 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   pencere kapatılamaz; uygulama açıkken güncelleme reddedilir.
 - **İki dil** — Türkçe ve İngilizce arayüz, komut satırı çıktıları ve hata mesajları. Sağ üstteki **EN / TR**
   düğmesiyle anında değişir ve tercih `Tools\portable-settings.ini` dosyasına yazılır.
-- **Takılmayan sürüm kontrolü** — pencere açılır açılmaz kurulu sürüm gösterilir; resmî kaynak arka planda
-  denetlenir, bu sırada Başlat kullanılabilir kalır. Güncelleme/geri alma düğmeleri ancak kontrol bitince açılır.
+- **Takılmayan sürüm kontrolü** — pencere açılır açılmaz kurulu sürüm gösterilir; önbellek taze değilse resmî
+  kaynak arka planda denetlenir, bu sırada Başlat kullanılabilir kalır. İşlem düğmeleri ancak kontrol bitince açılır.
 - **Koyu temalı sade arayüz** ve tam komut satırı desteği.
 
 ## Kullanım
@@ -48,7 +54,9 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
 2. Çift tıklayın. Pencere sürüm durumunu gösterir:
    - **Kur** — resmî sürümü indirir (~313 MB), doğrular, klasöre kurar.
    - **Güncelle** — yeni resmî sürüm varsa indirir, doğrular, verileri yedekleyip değiştirir.
-   - **Geri Al** — önceki sürüme döner (isteğe bağlı veri yedeğiyle birlikte).
+   - **Yedekten Yükle** — yedek noktasını ve uygulama/veri seçimini siz seçersiniz.
+   - **Kontrol Et** — resmî sürüm kaynağını hemen denetler.
+   - **Teşhis** — sağlık raporunu gösterir; **Kopyala** ile panoya alabilirsiniz.
    - **Başlat** — uygulamayı açar.
    - **Kısayol** — kurulumdan sonra masaüstü + Başlat menüsü kısayollarını oluşturur.
 3. Uygulamayı tamamen kapatmak için sağ alttaki sistem tepsisindeki simgeye sağ tıklayıp
@@ -66,6 +74,7 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
 | `DSH-Portable.exe --check` | Yalnızca kurulu ve resmî kaynaktaki sürümü raporlar |
 | `DSH-Portable.exe --lang tr\|en` | Arayüz dilini bu çalıştırma için geçici olarak seçer (kaydetmez) |
 | `DSH-Portable.exe --rollback` | Önceki sürüme döner (`--restore-data` veri yedeğini de geri yükler, `--no-data` atlar) |
+| `DSH-Portable.exe --diagnose` | Sağlık raporunu yazdırır; hiçbir dosyayı değiştirmez |
 | `DSH-Portable.exe --launch` | Uygulamayı pencere açmadan başlatır |
 | `DSH-Portable.exe --shortcut [desktop\|startmenu]` | Kısayol oluşturur (kurulumdan sonra; varsayılan ikisi) |
 | `-y` / `--yes` | Onay sorularına evet sayar |
@@ -113,14 +122,14 @@ Gereken: Windows 10/11 x64 + Windows'un içindeki .NET Framework 4.x (`csc.exe`)
 powershell -NoProfile -ExecutionPolicy Bypass -File build\build-portable.ps1
 ```
 
-Çıktı: `dist\DSH-Portable.exe` (≈ 580 KB). Betik gömülecek kaynakları (resmî 7-Zip aracı, lisans metinleri,
+Çıktı: `dist\DSH-Portable.exe` (≈ 650 KB). Betik gömülecek kaynakları (resmî 7-Zip aracı, lisans metinleri,
 `README.txt`, `tray.ico`) sıkıştırıp Windows'un `csc.exe`'siyle derler.
 
 Repo düzeni:
 
 ```
 build\build-portable.ps1   Derleme betiği
-src\DshPortable.cs         Yönetici kaynağı (C# 5, tek dosya ≈ 2.000 satır)
+src\DshPortable.cs         Yönetici kaynağı (C# 5, tek dosya ≈ 2.700 satır)
 src\app.manifest           DPI / asInvoker bildirimi
 src\README.txt             Kurulumda yazılan kullanım notu
 src\res\                   Gömülen kaynaklar: dsh-7za.exe, 7-Zip lisans metinleri, tray.ico
@@ -142,8 +151,17 @@ docs\screenshots\          Ekran görüntüleri
   alınır. Kopyalama `robocopy /E` ile yapılır; yarım kalan yedek temizlenir. Başarılı işlem sonunda aynı
   zaman damgasına ait `App-*` / `Data-*` klasörleri tek bir nokta sayılır; en yeni 5 nokta tutulur. Bu
   yöneticinin oluşturmadığı klasörler (ör. elle aldığınız kopya) silinmez.
-- **Kaynak kesintisi**: başarıyla okunan son akış `Tools\feed-*.yml` olarak saklanır. Akış okunamazsa önce
-  `Updates` içindeki imzası doğrulanmış daha yeni paket, yoksa önbellekteki son sürüm bilgisi kullanılır.
+- **Kaynak kesintisi ve önbellek**: başarıyla okunan son akış zaman damgasıyla `Tools\feed-*.yml` olarak
+  saklanır. Açılışta 15 dakikadan yeni önbellek anında gösterilir; eski önbellek canlı denetim için bekletilmez.
+  Canlı denetim başarısızsa son başarılı kontrol zamanı ve bilinen son sürüm gösterilir; önce `Updates` içindeki
+  imzası doğrulanmış daha yeni paket, o da yoksa önbellekteki sürüm bilgisi değerlendirilir. Güncellik
+  doğrulanamadığında arayüz bunu açıkça söyler, yeşil "Güncel" durumu göstermez.
+- **Seçmeli geri yükleme**: her zaman damgası bir yedek noktasıdır (`App-*`, `Data-before-*`, `Data-after-*`).
+  Uygulama seçimi başka bir noktaya, veri seçimi başka bir noktaya ait olabilir. Uygulama değiştirilirken mevcut
+  sürüm `App-*` olarak kenara alınır; veri geri yüklenirken mevcut veri `Data-after-*` olarak saklanır. İki işlem
+  aynı saniyede çalışsa bile yeni yedek damgası çakışmayacak şekilde ilerletilir.
+- **Teşhis**: rapor yalnızca okur; uygulama ağacını `AssertAppTree` ile doğrular, önbellek zamanını, yedek noktası
+  sayısını, boş disk alanını ve seçili dili listeler. `--diagnose` aynı raporu konsola yazar.
 
 ## Test kapsamı
 
@@ -159,6 +177,9 @@ Bu depodaki sürüm geliştirme sırasında ayrıntılı senaryolarla sınandı 
 - 1.2.0: yedek saklama (6 zaman damgalı noktadan eskisi silinir, elle konan klasör korunur), TR/EN arayüz
   geçişi ve kayıtlı dil tercihi, İngilizce komut satırı çıktıları, açılışta kontrol sürerken Başlat düğmesinin
   kullanılabilir kalması
+- 1.3.0: 15 dakikalık sürüm önbelleği ve canlı **Kontrol Et**, zaman damgalı önbellek yedeği; bozuk yedek
+  reddi dahil uygulama-yalnız, veri-yalnız ve birlikte seçmeli geri yükleme; TR/EN salt okunur sağlık raporu ve
+  `--diagnose`; aynı saniyede çakışmayan benzersiz yedek damgası
 - Uygulama tarafı ayrıca sahte model ve sahte MCP sunucularıyla sınandı: araç çağrıları, hata kodları, akış
   kopması, onay/ret, ekler, eklenti kur/kaldır, MCP (stdio + HTTP), Skills
 

@@ -54,6 +54,18 @@ namespace DshPortable
         public string Error;
         public bool FeedOk;
         public bool Offline;
+        public bool FromCache;
+        public bool CacheFresh;
+        public DateTime? CheckedAtUtc;
+    }
+
+    internal sealed class BackupPoint
+    {
+        public string Stamp;
+        public string AppDir;
+        public string AppVersion;
+        public string DataDir;
+        public bool DataIsPostRollback;
     }
 
     internal static class Native
@@ -94,7 +106,8 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.2.0";
+        public const string ManagerVersion = "1.3.0";
+        private const int FeedCacheFreshMinutes = 15;
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
         private const string AppProcessName = "DeepSeek Harness";
@@ -462,11 +475,21 @@ namespace DshPortable
 
         private Feed ReadCachedFeed(string url)
         {
+            DateTime? ignored;
+            return ReadCachedFeed(url, out ignored);
+        }
+
+        private Feed ReadCachedFeed(string url, out DateTime? savedUtc)
+        {
+            savedUtc = null;
             try
             {
                 string path = FeedCachePath(url);
                 if (!File.Exists(path)) return null;
-                return ParseFeed(File.ReadAllText(path, Encoding.UTF8));
+                FileInfo info = new FileInfo(path);
+                Feed feed = ParseFeed(File.ReadAllText(path, Encoding.UTF8));
+                savedUtc = info.LastWriteTimeUtc;
+                return feed;
             }
             catch { return null; }
         }
@@ -511,6 +534,7 @@ namespace DshPortable
                 Feed feed = ReadFeed(GetFeedUrl());
                 result.FeedVersion = feed.Version;
                 result.FeedOk = true;
+                result.CheckedAtUtc = DateTime.UtcNow;
                 if (log) Say("Resmî kaynaktaki son sürüm: " + feed.Version);
                 if (log && result.Installed != null)
                 {
@@ -536,16 +560,22 @@ namespace DshPortable
                 }
                 else
                 {
-                    Feed cached = ReadCachedFeed(GetFeedUrl());
-                    if (cached != null && (result.Installed == null || VersionNewer(cached.Version, result.Installed)))
+                    DateTime? savedUtc;
+                    Feed cached = ReadCachedFeed(GetFeedUrl(), out savedUtc);
+                    if (cached != null)
                     {
+                        bool newer = result.Installed == null || VersionNewer(cached.Version, result.Installed);
                         result.FeedVersion = cached.Version;
-                        result.FeedOk = true;
-                        result.Offline = true;
+                        result.FeedOk = newer;
+                        result.Offline = false;
+                        result.FromCache = true;
+                        result.CheckedAtUtc = savedUtc;
+                        result.Error = failure;
                         if (log)
                         {
                             Say("Resmî güncelleme kaynağına şu an ulaşılamıyor: " + failure);
-                            Say("Önbellekteki son resmî sürüm bilgisi kullanılacak: " + cached.Version);
+                            if (newer) Say("Önbellekteki son resmî sürüm bilgisi kullanılacak: " + cached.Version);
+                            else Say("Son başarılı kontrol: " + FormatCacheTime(savedUtc) + " · Son bilinen resmî sürüm: " + cached.Version);
                         }
                     }
                     else
@@ -557,6 +587,30 @@ namespace DshPortable
                 }
             }
             return result;
+        }
+
+        // Reopen within a short window shows the last successful official result immediately; the
+        // explicit Check button still forces a live request. A missing or stale cache returns null.
+        public CheckResult CheckFromFreshCache()
+        {
+            CheckResult result = new CheckResult();
+            result.Installed = IsInstalled() ? GetAppVersion(AppDir) : null;
+            DateTime? savedUtc;
+            Feed cached = ReadCachedFeed(GetFeedUrl(), out savedUtc);
+            if (cached == null || !savedUtc.HasValue) return null;
+            double ageMinutes = (DateTime.UtcNow - savedUtc.Value).TotalMinutes;
+            if (ageMinutes < -1 || ageMinutes > FeedCacheFreshMinutes) return null;
+            result.FeedVersion = cached.Version;
+            result.FeedOk = true;
+            result.FromCache = true;
+            result.CacheFresh = true;
+            result.CheckedAtUtc = savedUtc;
+            return result;
+        }
+
+        private static string FormatCacheTime(DateTime? utc)
+        {
+            return utc.HasValue ? utc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "-";
         }
 
         // ---------------------------------------------------------------- tool files & resources
@@ -880,6 +934,134 @@ namespace DshPortable
             return GetBackups("App-*").Count > 0;
         }
 
+        public bool HasBackupPoints()
+        {
+            return GetBackupPoints().Count > 0;
+        }
+
+        // A point is one timestamp. It may contain an application copy, a data copy (Data-before or
+        // Data-after), or both, so the restore dialog can offer application and data independently.
+        public List<BackupPoint> GetBackupPoints()
+        {
+            Dictionary<string, BackupPoint> map = new Dictionary<string, BackupPoint>(StringComparer.Ordinal);
+            if (Directory.Exists(BackupDir))
+            {
+                foreach (string dir in Directory.GetDirectories(BackupDir))
+                {
+                    string name = Path.GetFileName(dir);
+                    bool isApp = name.StartsWith("App-", StringComparison.OrdinalIgnoreCase);
+                    bool isBefore = name.StartsWith("Data-before-", StringComparison.OrdinalIgnoreCase);
+                    bool isAfter = name.StartsWith("Data-after-", StringComparison.OrdinalIgnoreCase);
+                    // Backup\ may also contain folders copied there by hand; never list or touch those.
+                    if (!isApp && !isBefore && !isAfter) continue;
+                    string stamp = StampOf(dir);
+                    BackupPoint point;
+                    if (!map.TryGetValue(stamp, out point))
+                    {
+                        point = new BackupPoint();
+                        point.Stamp = stamp;
+                        map.Add(stamp, point);
+                    }
+                    if (isApp)
+                    {
+                        string version = null;
+                        try { version = AssertAppTree(dir, null); } catch { }
+                        if (point.AppDir == null || (version != null && point.AppVersion == null))
+                        {
+                            point.AppDir = dir;
+                            point.AppVersion = version;
+                        }
+                    }
+                    else if (isBefore)
+                    {
+                        if (point.DataDir == null) { point.DataDir = dir; point.DataIsPostRollback = false; }
+                    }
+                    else if (isAfter)
+                    {
+                        if (point.DataDir == null) { point.DataDir = dir; point.DataIsPostRollback = true; }
+                    }
+                }
+            }
+            List<BackupPoint> points = new List<BackupPoint>(map.Values);
+            points.Sort(delegate (BackupPoint a, BackupPoint b) { return string.CompareOrdinal(b.Stamp, a.Stamp); });
+            return points;
+        }
+
+        public static string FormatBackupStamp(string stamp)
+        {
+            DateTime when;
+            if (DateTime.TryParseExact(stamp, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out when))
+                return when.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            return stamp;
+        }
+
+        // Two operations in the same second must not share a backup folder.
+        private string NextBackupStamp()
+        {
+            DateTime start = DateTime.Now;
+            for (int i = 0; i < 300; i++)
+            {
+                string stamp = start.AddSeconds(i).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                bool used = Directory.Exists(Path.Combine(BackupDir, "Data-after-" + stamp));
+                if (!used && Directory.Exists(BackupDir))
+                {
+                    foreach (string dir in Directory.GetDirectories(BackupDir))
+                    {
+                        string name = Path.GetFileName(dir);
+                        if ((name.StartsWith("App-", StringComparison.OrdinalIgnoreCase) ||
+                             name.StartsWith("Data-before-", StringComparison.OrdinalIgnoreCase)) &&
+                            string.Equals(StampOf(dir), stamp, StringComparison.Ordinal)) { used = true; break; }
+                    }
+                }
+                if (!used) return stamp;
+            }
+            return start.AddSeconds(300).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        }
+
+        // Read-only support summary: it inspects files and prints where things are, but changes nothing.
+        public string BuildHealthReport()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(Loc.T("DeepSeek Harness — Sağlık Raporu"));
+            sb.AppendLine(Loc.F("Rapor zamanı: {0}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+            sb.AppendLine(Loc.F("Yönetici sürümü: {0}", ManagerVersion));
+            string appStatus;
+            try
+            {
+                if (!IsInstalled()) appStatus = Loc.T("Kurulu değil");
+                else
+                {
+                    string version = GetAppVersion(AppDir);
+                    AssertAppTree(AppDir, version);
+                    appStatus = Loc.F("Sağlıklı — sürüm {0}, dosyalar doğrulandı", version);
+                }
+            }
+            catch (Exception ex) { appStatus = Loc.T("Bozuk ya da eksik: ") + Loc.SystemMessage(ex); }
+            sb.AppendLine(Loc.F("Uygulama: {0}", appStatus));
+            sb.AppendLine(Loc.F("Kök klasör: {0}", Root));
+            string installedAt = GetStateValue("installedAt");
+            sb.AppendLine(Loc.F("Kurulum tarihi: {0}", string.IsNullOrEmpty(installedAt) ? "-" : installedAt));
+            sb.AppendLine(Loc.F("Güncelleme kaynağı: {0}", GetFeedUrl()));
+            DateTime? savedUtc;
+            Feed cached = ReadCachedFeed(GetFeedUrl(), out savedUtc);
+            string cacheStatus = cached == null
+                ? Loc.T("Henüz başarılı bir kontrol yok")
+                : Loc.F("Son başarılı kontrol: {0} · Son bilinen resmî sürüm: {1}", FormatCacheTime(savedUtc), cached.Version);
+            sb.AppendLine(Loc.F("Sürüm önbelleği: {0}", cacheStatus));
+            int points = GetBackupPoints().Count;
+            sb.AppendLine(Loc.F("Yedek noktaları: {0} / en fazla {1} otomatik nokta", points, MaxBackupPoints));
+            try
+            {
+                string root = Path.GetPathRoot(Root);
+                DriveInfo drive = new DriveInfo(root);
+                double gb = drive.AvailableFreeSpace / 1073741824d;
+                sb.AppendLine(Loc.F("Boş disk alanı: {0} GB", gb.ToString("0.0", CultureInfo.InvariantCulture)));
+            }
+            catch { sb.AppendLine(Loc.T("Boş disk alanı: okunamadı")); }
+            sb.AppendLine(Loc.F("Dil: {0}", Loc.IsEnglish ? "English" : "Türkçe"));
+            return sb.ToString();
+        }
+
         private const int MaxBackupPoints = 5;
 
         // One backup point is a timestamp: its App copy plus the matching Data-before/Data-after copy.
@@ -1132,7 +1314,7 @@ namespace DshPortable
             if (!File.Exists(Extractor)) throw new ToolException("Tools\\dsh-7za.exe bulunamadı.");
             Directory.CreateDirectory(BackupDir);
             Directory.CreateDirectory(UpdatesDir);
-            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string stamp = NextBackupStamp();
             string backupData = "Data-before-" + version + "-" + stamp;
 
             Say("Verileriniz yedekleniyor...");
@@ -1212,7 +1394,7 @@ namespace DshPortable
             }
 
             WaitForAppClose(autoYes);
-            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string stamp = NextBackupStamp();
             string stateVersion = GetStateValue("version");
             Say("Uygulama dosyaları geri alınıyor...");
             string keptApp = null;
@@ -1246,6 +1428,97 @@ namespace DshPortable
             Say("Tamam. Şimdi " + targetVersion + " sürümü kurulu.");
             if (restore) Say("Veriler güncelleme öncesi yedekten geri yüklendi.");
             if (keptApp != null) Say("Değiştirdiğiniz sürüm yedek olarak duruyor: Backup\\" + keptApp);
+        }
+
+        public void RestoreBackup(string stamp, bool restoreAppFlag, bool restoreDataFlag, bool autoYes)
+        {
+            EnterOperation();
+            try { RestoreBackupCore(stamp, restoreAppFlag, restoreDataFlag, autoYes); }
+            finally { LeaveOperation(); }
+        }
+
+        private void RestoreBackupCore(string stamp, bool restoreAppFlag, bool restoreDataFlag, bool autoYes)
+        {
+            BackupPoint point = null;
+            foreach (BackupPoint candidate in GetBackupPoints())
+            {
+                if (string.Equals(candidate.Stamp, stamp, StringComparison.Ordinal)) { point = candidate; break; }
+            }
+            if (point == null) throw new ToolException("Seçilen yedek noktası bulunamadı: " + stamp);
+            if (!restoreAppFlag && !restoreDataFlag) throw new ToolException("Geri yüklenecek uygulama ya da veri seçilmedi.");
+
+            string when = FormatBackupStamp(point.Stamp);
+            string targetVersion = null;
+            if (restoreAppFlag)
+            {
+                if (point.AppDir == null) throw new ToolException("Seçilen yedekte uygulama kopyası yok: " + when);
+                targetVersion = GetAppVersion(point.AppDir);
+                if (string.IsNullOrEmpty(targetVersion)) throw new ToolException("Yedek bozuk ya da eksik: " + Path.GetFileName(point.AppDir));
+                // Validate the selected copy before the working application is touched.
+                AssertAppTree(point.AppDir, targetVersion);
+            }
+            if (restoreDataFlag &&
+                (point.DataDir == null || !Directory.Exists(Path.Combine(point.DataDir, "dsh-home"))))
+                throw new ToolException("Seçilen yedekte veri kopyası yok: " + when);
+
+            string current = IsInstalled() ? GetAppVersion(AppDir) : null;
+            if (current != null) Say("Kurulu sürüm: " + current);
+            Say("Seçilen yedek noktası: " + when);
+            if (restoreAppFlag) Say("Geri yüklenecek sürüm: " + targetVersion);
+            if (restoreDataFlag) Say("Geri yüklenecek veri: Backup\\" + Path.GetFileName(point.DataDir));
+            WaitForAppClose(autoYes);
+
+            string question;
+            if (restoreAppFlag && restoreDataFlag)
+                question = "DeepSeek Harness " + targetVersion + " sürümüne geri alınsın ve " + when + " tarihli veri yedeği geri yüklensin mi? O tarihten sonra yapılan verileriniz yedeklenip kenara alınır.";
+            else if (restoreAppFlag)
+                question = "Uygulama " + targetVersion + " sürümüne geri alınsın mı? Verileriniz değişmeyecek.";
+            else
+                question = when + " tarihli veri yedeği geri yüklensin mi? Uygulama sürümü değişmeyecek; mevcut verileriniz yedeklenip kenara alınacak.";
+            if (!Confirm(question, autoYes)) { Say("İptal edildi."); return; }
+
+            WaitForAppClose(autoYes);
+            string newStamp = NextBackupStamp();
+            string stateVersion = GetStateValue("version");
+            string keptApp = null;
+            if (restoreAppFlag)
+            {
+                Say("Uygulama dosyaları geri alınıyor...");
+                if (Directory.Exists(AppDir))
+                {
+                    keptApp = "App-" + (current ?? "bilinmiyor") + "-" + newStamp;
+                    MoveDirectory(AppDir, Path.Combine(BackupDir, keptApp));
+                }
+                try
+                {
+                    MoveDirectory(point.AppDir, AppDir);
+                    AssertAppTree(AppDir, null);
+                }
+                catch (Exception ex)
+                {
+                    string reason = ex.Message;
+                    try { if (Directory.Exists(AppDir)) RemoveTree(AppDir); } catch { }
+                    if (keptApp == null) throw new ToolException("Geri yükleme başarısız; uygulama dosyaları bulunamadı. " + reason);
+                    MoveDirectory(Path.Combine(BackupDir, keptApp), AppDir);
+                    throw new ToolException("Geri yükleme başarısız; mevcut sürüm yeniden yerine kondu. " + reason);
+                }
+            }
+            if (restoreDataFlag)
+            {
+                Say("Veri yedeği geri yükleniyor...");
+                RestoreData(point.DataDir, "Data-after-" + newStamp);
+            }
+            if (restoreAppFlag) WriteState(targetVersion, stateVersion ?? current, "restore-backup");
+            try { PruneBackups(new string[] { keptApp, restoreDataFlag ? "Data-after-" + newStamp : null }); } catch { }
+            Say("");
+            if (restoreAppFlag && restoreDataFlag)
+                Say("Tamam. " + targetVersion + " sürümü ve seçilen veri yedeği geri yüklendi.");
+            else if (restoreAppFlag)
+                Say("Tamam. Şimdi " + targetVersion + " sürümü kurulu; verileriniz değiştirilmedi.");
+            else
+                Say("Tamam. Veri yedeği geri yüklendi; uygulama sürümü değiştirilmedi.");
+            if (keptApp != null) Say("Değiştirdiğiniz sürüm yedek olarak duruyor: Backup\\" + keptApp);
+            if (restoreDataFlag) Say("Geri yükleme öncesi verileriniz yedek olarak duruyor: Backup\\Data-after-" + newStamp);
         }
 
         // ---------------------------------------------------------------- launch
@@ -1690,7 +1963,7 @@ namespace DshPortable
         private ProgressBarEx progress;
         private Panel logPanel;
         private TextBox logBox;
-        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut, btnLanguage;
+        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut, btnLanguage, btnCheck, btnDiagnostics;
         private bool busy;
         private bool checking;
         private int checkSequence;
@@ -1712,7 +1985,7 @@ namespace DshPortable
                 return MessageBox.Show(this, question + "\r\n\r\n" + Loc.T("Devam edilsin mi?"), "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             };
             BuildUi();
-            Shown += delegate { try { engine.RefreshStaleShortcuts(); } catch { } StartCheck(); };
+            Shown += delegate { try { engine.RefreshStaleShortcuts(); } catch { } StartCheck(false); };
         }
 
         private int S(int value) { return (int)Math.Round(value * scale); }
@@ -1737,7 +2010,7 @@ namespace DshPortable
             BackColor = Theme.WindowBg;
             ForeColor = Theme.StatusText;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(S(600), S(452));
+            ClientSize = new Size(S(600), S(496));
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -1779,6 +2052,13 @@ namespace DshPortable
             btnLanguage.Click += delegate { ToggleLanguage(); };
             Controls.Add(btnLanguage);
 
+            btnCheck = new FlatButton();
+            btnCheck.Location = new Point(S(432), S(16));
+            btnCheck.Size = new Size(S(82), S(28));
+            btnCheck.Text = Loc.T("Kontrol Et");
+            btnCheck.Click += delegate { StartCheck(true); };
+            Controls.Add(btnCheck);
+
             dot = new DotControl();
             dot.Location = new Point(S(22), S(98));
             dot.Size = new Size(S(10), S(10));
@@ -1811,7 +2091,7 @@ namespace DshPortable
             btnRollback = new FlatButton();
             btnRollback.Location = new Point(S(336), S(162));
             btnRollback.Size = new Size(S(112), S(36));
-            btnRollback.Text = Loc.T("Geri Al");
+            btnRollback.Text = Loc.T("Yedekten Yükle");
             btnRollback.Click += delegate { OnRollback(); };
             Controls.Add(btnRollback);
 
@@ -1822,8 +2102,15 @@ namespace DshPortable
             btnShortcut.Click += delegate { OnShortcut(); };
             Controls.Add(btnShortcut);
 
+            btnDiagnostics = new FlatButton();
+            btnDiagnostics.Location = new Point(S(22), S(206));
+            btnDiagnostics.Size = new Size(S(150), S(30));
+            btnDiagnostics.Text = Loc.T("Teşhis");
+            btnDiagnostics.Click += delegate { OnDiagnostics(); };
+            Controls.Add(btnDiagnostics);
+
             logPanel = new Panel();
-            logPanel.Location = new Point(S(22), S(212));
+            logPanel.Location = new Point(S(22), S(254));
             logPanel.Size = new Size(S(556), S(204));
             logPanel.BackColor = Theme.WindowBg;
             logPanel.Paint += delegate (object sender, PaintEventArgs e)
@@ -1851,7 +2138,7 @@ namespace DshPortable
             logPanel.Controls.Add(logBox);
             Controls.Add(logPanel);
 
-            footerLabel = MakeLabel(Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır."), 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
+            footerLabel = MakeLabel(Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır."), 8F, FontStyle.Regular, Theme.Muted2, 22, 468, true);
             Controls.Add(footerLabel);
 
             btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
@@ -1863,10 +2150,17 @@ namespace DshPortable
             Text = Loc.T("DeepSeek Harness — Taşınabilir Yönetici");
             subtitleLabel.Text = Loc.T("Taşınabilir Yönetici");
             btnLaunch.Text = Loc.T("Başlat");
-            btnRollback.Text = Loc.T("Geri Al");
+            btnRollback.Text = Loc.T("Yedekten Yükle");
             btnShortcut.Text = Loc.T("Kısayol");
+            btnCheck.Text = Loc.T("Kontrol Et");
+            btnDiagnostics.Text = Loc.T("Teşhis");
             footerLabel.Text = Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır.");
             btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
+            if (!checking && lastResult == null)
+            {
+                statusLabel.Text = Loc.T("Sürüm kontrol ediliyor…");
+                detailLabel.Text = "";
+            }
         }
 
         private void ToggleLanguage()
@@ -1972,12 +2266,22 @@ namespace DshPortable
             else { progress.Marquee = false; progress.Value = percent; }
         }
 
-        private void StartCheck()
+        private void StartCheck(bool forceLive)
         {
             if (busy || checking) return;
+            installedVersion = IsInstalledSafe() ? Engine.GetAppVersion(engine.AppDir) : null;
+            if (!forceLive)
+            {
+                CheckResult cached = null;
+                try { cached = engine.CheckFromFreshCache(); } catch { }
+                if (cached != null)
+                {
+                    OnChecked(cached);
+                    return;
+                }
+            }
             checking = true;
             int sequence = ++checkSequence;
-            installedVersion = IsInstalledSafe() ? Engine.GetAppVersion(engine.AppDir) : null;
             ApplyCheckingStatus();
             dot.DotColor = Theme.Neutral;
             UpdateButtons();
@@ -2004,9 +2308,18 @@ namespace DshPortable
             feedOk = result.FeedOk;
             checkError = result.Error;
             string installedAt = engine.GetStateValue("installedAt");
-            string feedText = feedOk
-                ? (result.Offline ? Loc.F("Çevrimdışı doğrulanmış sürüm: {0} · Resmî güncelleme kaynağı şu an yanıt vermiyor", feedVersion) : Loc.F("Resmî kaynaktaki sürüm: {0}", feedVersion))
-                : Loc.T("Sürüm kontrolü yapılamadı — resmî güncelleme sunucusuna ulaşılamıyor");
+            string cacheNote = result.CheckedAtUtc.HasValue ? result.CheckedAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "-";
+            string feedText;
+            if (result.CacheFresh && feedOk)
+                feedText = Loc.F("Önbellekten · Son başarılı kontrol: {0}", cacheNote);
+            else if (result.FromCache && feedOk)
+                feedText = Loc.F("Önbellekteki son sürüm: {0} · Son başarılı kontrol: {1}", feedVersion, cacheNote);
+            else if (result.FromCache)
+                feedText = Loc.F("Güncellik doğrulanamadı · Son başarılı kontrol: {0} · Son bilinen resmî sürüm: {1}", cacheNote, feedVersion);
+            else if (feedOk)
+                feedText = result.Offline ? Loc.F("Çevrimdışı doğrulanmış sürüm: {0} · Resmî güncelleme kaynağı şu an yanıt vermiyor", feedVersion) : Loc.F("Resmî kaynaktaki sürüm: {0}", feedVersion);
+            else
+                feedText = Loc.T("Sürüm kontrolü yapılamadı — resmî güncelleme sunucusuna ulaşılamıyor");
             if (installedVersion == null)
             {
                 dot.DotColor = feedOk ? Theme.Neutral : Theme.Warn;
@@ -2017,7 +2330,9 @@ namespace DshPortable
             {
                 dot.DotColor = Theme.Warn;
                 statusLabel.Text = Loc.F("Yeni sürüm hazır: {0}", feedVersion);
-                detailLabel.Text = result.Offline
+                detailLabel.Text = result.FromCache
+                    ? Loc.F("Kurulu sürüm: {0} · Önbellekteki son sürüm: {1} (son başarılı kontrol: {2}) · Güncellemek için \"Güncelle\" düğmesine basın", installedVersion, feedVersion, cacheNote)
+                    : result.Offline
                     ? Loc.F("Kurulu sürüm: {0} · Güncellemek için \"Güncelle\" düğmesine basın · Çevrimdışı doğrulanmış paket kullanılacak", installedVersion)
                     : Loc.F("Kurulu sürüm: {0} · Güncellemek için \"Güncelle\" düğmesine basın", installedVersion);
             }
@@ -2049,9 +2364,11 @@ namespace DshPortable
             bool launchIsPrimary = installed && !newer;
             btnMain.Primary = !launchIsPrimary;
             btnLaunch.Primary = launchIsPrimary;
-            btnRollback.Enabled = !busy && !checking && engine.HasAppBackup();
+            btnRollback.Enabled = !busy && !checking && engine.HasBackupPoints();
             btnShortcut.Enabled = !busy && !checking && installed;
             btnLanguage.Enabled = !busy;
+            btnCheck.Enabled = !busy && !checking;
+            btnDiagnostics.Enabled = !busy && !checking;
         }
 
         private void RunOperation(string kind, Action work)
@@ -2065,6 +2382,7 @@ namespace DshPortable
             if (kind == "install") statusLabel.Text = Loc.T("Kuruluyor…");
             else if (kind == "update") statusLabel.Text = Loc.T("Güncelleniyor…");
             else if (kind == "rollback") statusLabel.Text = Loc.T("Geri alınıyor…");
+            else if (kind == "restore") statusLabel.Text = Loc.T("Yedekten geri yükleniyor…");
             dot.DotColor = Theme.Neutral;
             progress.Marquee = true;
             Thread thread = new Thread(delegate ()
@@ -2097,7 +2415,7 @@ namespace DshPortable
                     catch (Exception ex) { AppendLog(Loc.F("HATA: {0}", Loc.SystemMessage(ex))); }
                 }
             }
-            StartCheck();
+            StartCheck(false);
         }
 
         private void OnLaunch()
@@ -2125,7 +2443,180 @@ namespace DshPortable
 
         private void OnRollback()
         {
-            RunOperation("rollback", delegate { engine.Rollback(false, false, false); });
+            List<BackupPoint> points;
+            try { points = engine.GetBackupPoints(); }
+            catch (Exception ex)
+            {
+                string message = Loc.SystemMessage(ex);
+                AppendLog(Loc.F("HATA: {0}", message));
+                MessageBox.Show(this, message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (points.Count == 0)
+            {
+                MessageBox.Show(this, Loc.T("Uygun yedek noktası bulunamadı."), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            BackupPoint chosen = null;
+            bool restoreApp = false, restoreData = false;
+            using (Form dlg = new Form())
+            {
+                dlg.Text = Loc.T("Yedekten geri yükle");
+                dlg.ClientSize = new Size(S(620), S(440));
+                dlg.BackColor = Theme.WindowBg;
+                dlg.ForeColor = Theme.StatusText;
+                dlg.Font = new Font("Segoe UI", 9F);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.ShowInTaskbar = false;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.AutoScaleMode = AutoScaleMode.None;
+
+                Label intro = MakeLabel(Loc.T("Geri dönmek istediğiniz yedek noktasını seçin."), 9.5F, FontStyle.Regular, Theme.StatusText, 22, 18, true);
+                dlg.Controls.Add(intro);
+                ListBox list = new ListBox();
+                list.Location = new Point(S(22), S(46));
+                list.Size = new Size(S(576), S(190));
+                list.BackColor = Theme.CardBg;
+                list.ForeColor = Theme.StatusText;
+                list.Font = new Font("Segoe UI", 9.5F);
+                list.BorderStyle = BorderStyle.FixedSingle;
+                list.IntegralHeight = false;
+                foreach (BackupPoint point in points)
+                {
+                    string app = point.AppVersion != null ? point.AppVersion : (point.AppDir != null ? Loc.T("(bozuk ya da eksik)") : Loc.T("(uygulama yok)"));
+                    string data = point.DataDir == null ? Loc.T("yok") : (point.DataIsPostRollback ? Loc.T("geri alma sonrası") : Loc.T("güncelleme öncesi"));
+                    list.Items.Add(Loc.F("{0} · Uygulama: {1} · Veri: {2}", Engine.FormatBackupStamp(point.Stamp), app, data));
+                }
+                dlg.Controls.Add(list);
+
+                CheckBox chkApp = new CheckBox();
+                chkApp.Location = new Point(S(22), S(250));
+                chkApp.AutoSize = true;
+                chkApp.BackColor = Theme.WindowBg;
+                chkApp.ForeColor = Theme.StatusText;
+                chkApp.Text = Loc.T("Uygulama dosyalarını seçilen sürüme geri al");
+                dlg.Controls.Add(chkApp);
+                CheckBox chkData = new CheckBox();
+                chkData.Location = new Point(S(22), S(282));
+                chkData.AutoSize = true;
+                chkData.BackColor = Theme.WindowBg;
+                chkData.ForeColor = Theme.StatusText;
+                chkData.Text = Loc.T("Bu noktadaki veri yedeğini de geri yükle");
+                dlg.Controls.Add(chkData);
+                Label note = MakeLabel(Loc.T("Uygulama kapatılır; mevcut sürüm ve geri yüklenecekse mevcut veriler önce yedeklenir."), 8.5F, FontStyle.Regular, Theme.Muted, 22, 324, false);
+                note.Size = new Size(S(576), S(38));
+                dlg.Controls.Add(note);
+
+                FlatButton ok = new FlatButton();
+                ok.Location = new Point(S(350), S(382));
+                ok.Size = new Size(S(120), S(36));
+                ok.Text = Loc.T("Geri Yükle");
+                ok.Primary = true;
+                dlg.Controls.Add(ok);
+                FlatButton cancel = new FlatButton();
+                cancel.Location = new Point(S(478), S(382));
+                cancel.Size = new Size(S(120), S(36));
+                cancel.Text = Loc.T("Vazgeç");
+                dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+
+                list.SelectedIndexChanged += delegate
+                {
+                    if (list.SelectedIndex < 0) { ok.Enabled = false; return; }
+                    BackupPoint point = points[list.SelectedIndex];
+                    bool canApp = point.AppDir != null && !string.IsNullOrEmpty(point.AppVersion);
+                    bool canData = point.DataDir != null && Directory.Exists(Path.Combine(point.DataDir, "dsh-home"));
+                    chkApp.Enabled = canApp;
+                    chkApp.Checked = canApp;
+                    chkData.Enabled = canData;
+                    chkData.Checked = canData;
+                    ok.Enabled = canApp || canData;
+                };
+                ok.Click += delegate
+                {
+                    if (list.SelectedIndex < 0) return;
+                    bool app = chkApp.Enabled && chkApp.Checked;
+                    bool data = chkData.Enabled && chkData.Checked;
+                    if (!app && !data) return;
+                    chosen = points[list.SelectedIndex];
+                    restoreApp = app;
+                    restoreData = data;
+                    dlg.DialogResult = DialogResult.OK;
+                    dlg.Close();
+                };
+                cancel.Click += delegate { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+                if (list.Items.Count > 0) list.SelectedIndex = 0;
+                dlg.ShowDialog(this);
+            }
+            if (chosen == null) return;
+            BackupPoint selected = chosen;
+            bool selectedApp = restoreApp, selectedData = restoreData;
+            RunOperation("restore", delegate { engine.RestoreBackup(selected.Stamp, selectedApp, selectedData, false); });
+        }
+
+        private void OnDiagnostics()
+        {
+            string report;
+            try { report = engine.BuildHealthReport(); }
+            catch (Exception ex)
+            {
+                string message = Loc.SystemMessage(ex);
+                AppendLog(Loc.F("HATA: {0}", message));
+                MessageBox.Show(this, message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            using (Form dlg = new Form())
+            {
+                dlg.Text = Loc.T("Teşhis ve sağlık raporu");
+                dlg.ClientSize = new Size(S(620), S(458));
+                dlg.BackColor = Theme.WindowBg;
+                dlg.ForeColor = Theme.StatusText;
+                dlg.Font = new Font("Segoe UI", 9F);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.ShowInTaskbar = false;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.AutoScaleMode = AutoScaleMode.None;
+                TextBox box = new TextBox();
+                box.Multiline = true;
+                box.ReadOnly = true;
+                box.BorderStyle = BorderStyle.None;
+                box.BackColor = Theme.CardBg;
+                box.ForeColor = Color.FromArgb(220, 224, 231);
+                box.Font = new Font("Consolas", 9.5F);
+                box.ScrollBars = ScrollBars.Vertical;
+                box.TabStop = false;
+                box.Location = new Point(S(22), S(20));
+                box.Size = new Size(S(576), S(326));
+                box.Text = report;
+                dlg.Controls.Add(box);
+                Label note = MakeLabel(Loc.T("Sağlık raporu salt okunurdur; hiçbir dosyayı değiştirmez."), 8.5F, FontStyle.Regular, Theme.Muted, 22, 358, true);
+                dlg.Controls.Add(note);
+                FlatButton copy = new FlatButton();
+                copy.Location = new Point(S(352), S(398));
+                copy.Size = new Size(S(118), S(36));
+                copy.Text = Loc.T("Kopyala");
+                copy.Primary = true;
+                copy.Click += delegate
+                {
+                    try { Clipboard.SetText(report); AppendLog(Loc.T("Teşhis raporu panoya kopyalandı.")); }
+                    catch (Exception ex) { MessageBox.Show(this, Loc.F("Panoya kopyalanamadı: {0}", Loc.SystemMessage(ex)), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                };
+                dlg.Controls.Add(copy);
+                FlatButton close = new FlatButton();
+                close.Location = new Point(S(480), S(398));
+                close.Size = new Size(S(118), S(36));
+                close.Text = Loc.T("Kapat");
+                close.Click += delegate { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+                dlg.Controls.Add(close);
+                dlg.AcceptButton = close;
+                dlg.CancelButton = close;
+                dlg.ShowDialog(this);
+            }
         }
 
         private void OnShortcut()
@@ -2180,6 +2671,7 @@ namespace DshPortable
                         break;
                     case "--check": if (mode == null) mode = "update"; checkOnly = true; break;
                     case "--rollback": if (mode == null) mode = "rollback"; break;
+                    case "--diagnose": if (mode == null) mode = "diagnose"; break;
                     case "--restore-data": restoreData = true; break;
                     case "--no-data": noData = true; break;
                     case "--lang":
@@ -2212,6 +2704,7 @@ namespace DshPortable
                 {
                     if (mode == "update") engine.Update(installFile, checkOnly, autoYes);
                     else if (mode == "rollback") engine.Rollback(restoreData, autoYes, noData);
+                    else if (mode == "diagnose") { Console.Write(engine.BuildHealthReport()); return 0; }
                     else if (mode == "launch") engine.Launch(extra.ToArray());
                     else if (mode == "shortcut") engine.CreateShortcuts(shortcutTarget);
                     return 0;

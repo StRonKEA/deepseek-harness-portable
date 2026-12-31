@@ -182,6 +182,73 @@ namespace DshPortable
             d["Windows komut kabuğu (WScript.Shell) bulunamadı."] = "Windows scripting host (WScript.Shell) was not found.";
             d["DeepSeek Harness (Taşınabilir)"] = "DeepSeek Harness (Portable)";
             d["Uygulama henüz kurulu değil. Kısayol yalnızca kurulumdan sonra oluşturulabilir; önce kurun."] = "The application is not installed yet. Shortcuts can only be created after installation; install it first.";
+
+            // Version cache, selective restore and diagnostics.
+            d["Kontrol Et"] = "Check Now";
+            d["Teşhis"] = "Diagnostics";
+            d["Yedekten Yükle"] = "Restore Backup";
+            d["Yedekten geri yükle"] = "Restore from backup";
+            d["Yedekten geri yükleniyor…"] = "Restoring from backup…";
+            d["Geri Yükle"] = "Restore";
+            d["Vazgeç"] = "Cancel";
+            d["Kopyala"] = "Copy";
+            d["Kapat"] = "Close";
+            d["Önbellekten · Son başarılı kontrol: {0}"] = "From cache · Last successful check: {0}";
+            d["Önbellekteki son sürüm: {0} · Son başarılı kontrol: {1}"] = "Last cached version: {0} · Last successful check: {1}";
+            d["Güncellik doğrulanamadı · Son başarılı kontrol: {0} · Son bilinen resmî sürüm: {1}"] = "Could not verify currency · Last successful check: {0} · Last known official version: {1}";
+            d["Kurulu sürüm: {0} · Önbellekteki son sürüm: {1} (son başarılı kontrol: {2}) · Güncellemek için \"Güncelle\" düğmesine basın"] =
+                "Installed version: {0} · Last cached version: {1} (last successful check: {2}) · Press \"Update\" to upgrade";
+            d["Kontrol ediliyor…"] = "Checking…";
+            d["Seçilen yedek noktası bulunamadı: {0}"] = "Selected backup point was not found: {0}";
+            d["Geri yüklenecek uygulama ya da veri seçilmedi."] = "No application or data was selected to restore.";
+            d["Seçilen yedekte uygulama kopyası yok: {0}"] = "The selected backup has no application copy: {0}";
+            d["Seçilen yedekte veri kopyası yok: {0}"] = "The selected backup has no data copy: {0}";
+            d["Seçilen yedek noktası: {0}"] = "Selected backup point: {0}";
+            d["Geri yüklenecek sürüm: {0}"] = "Version to restore: {0}";
+            d["Geri yüklenecek veri: Backup\\{0}"] = "Data to restore: Backup\\{0}";
+            d["DeepSeek Harness {0} sürümüne geri alınsın ve {1} tarihli veri yedeği geri yüklensin mi? O tarihten sonra yapılan verileriniz yedeklenip kenara alınır."] =
+                "Roll DeepSeek Harness back to version {0} and restore the data backup from {1}? Data changed since then will be backed up and set aside.";
+            d["Uygulama {0} sürümüne geri alınsın mı? Verileriniz değişmeyecek."] = "Roll back the application to version {0}? Your data will not be changed.";
+            d["{0} tarihli veri yedeği geri yüklensin mi? Uygulama sürümü değişmeyecek; mevcut verileriniz yedeklenip kenara alınacak."] =
+                "Restore the data backup from {0}? The application version will not change; your current data will be backed up and set aside.";
+            d["Tamam. {0} sürümü ve seçilen veri yedeği geri yüklendi."] = "Done. Version {0} and the selected data backup were restored.";
+            d["Tamam. Şimdi {0} sürümü kurulu; verileriniz değiştirilmedi."] = "Done. Version {0} is now installed; your data was not changed.";
+            d["Tamam. Veri yedeği geri yüklendi; uygulama sürümü değiştirilmedi."] = "Done. The data backup was restored; the application version was not changed.";
+            d["Geri yükleme öncesi verileriniz yedek olarak duruyor: Backup\\Data-after-{0}"] = "Your data from before the restore is kept as a backup: Backup\\Data-after-{0}";
+            d["Uygun yedek noktası bulunamadı."] = "No suitable backup point was found.";
+            d["Geri dönmek istediğiniz yedek noktasını seçin."] = "Select the backup point you want to restore.";
+            d["Uygulama dosyalarını seçilen sürüme geri al"] = "Restore application files to the selected version";
+            d["Bu noktadaki veri yedeğini de geri yükle"] = "Also restore the data backup from this point";
+            d["Uygulama kapatılır; mevcut sürüm ve geri yüklenecekse mevcut veriler önce yedeklenir."] =
+                "The application is closed first; the current version and, if data will be restored, current data are backed up first.";
+            d["(bozuk ya da eksik)"] = "(damaged or missing)";
+            d["(uygulama yok)"] = "(no app)";
+            d["yok"] = "none";
+            d["güncelleme öncesi"] = "pre-update";
+            d["geri alma sonrası"] = "post-rollback";
+            d["{0} · Uygulama: {1} · Veri: {2}"] = "{0} · App: {1} · Data: {2}";
+
+            d["Teşhis ve sağlık raporu"] = "Diagnostics and health report";
+            d["Sağlık raporu salt okunurdur; hiçbir dosyayı değiştirmez."] = "The health report is read-only; it changes no files.";
+            d["Teşhis raporu panoya kopyalandı."] = "Diagnostics report copied to the clipboard.";
+            d["Panoya kopyalanamadı: {0}"] = "Could not copy to the clipboard: {0}";
+            d["DeepSeek Harness — Sağlık Raporu"] = "DeepSeek Harness — Health Report";
+            d["Rapor zamanı: {0}"] = "Report time: {0}";
+            d["Yönetici sürümü: {0}"] = "Manager version: {0}";
+            d["Kurulu değil"] = "Not installed";
+            d["Sağlıklı — sürüm {0}, dosyalar doğrulandı"] = "Healthy — version {0}, files verified";
+            d["Bozuk ya da eksik: "] = "Damaged or missing: ";
+            d["Uygulama: {0}"] = "Application: {0}";
+            d["Kök klasör: {0}"] = "Root folder: {0}";
+            d["Kurulum tarihi: {0}"] = "Installation date: {0}";
+            d["Güncelleme kaynağı: {0}"] = "Update source: {0}";
+            d["Sürüm önbelleği: {0}"] = "Version cache: {0}";
+            d["Henüz başarılı bir kontrol yok"] = "No successful check yet";
+            d["Son başarılı kontrol: {0} · Son bilinen resmî sürüm: {1}"] = "Last successful check: {0} · Last known official version: {1}";
+            d["Yedek noktaları: {0} / en fazla {1} otomatik nokta"] = "Backup points: {0} / up to {1} automatic points";
+            d["Boş disk alanı: {0} GB"] = "Free disk space: {0} GB";
+            d["Boş disk alanı: okunamadı"] = "Free disk space: unavailable";
+            d["Dil: {0}"] = "Language: {0}";
             return d;
         }
 
@@ -211,6 +278,7 @@ namespace DshPortable
             Add(r, @"\ADosyaların sürümü \((.*)\) beklenen sürümle \((.*)\) uyuşmuyor\.\z", "File version ($1) does not match the expected version ($2).");
             Add(r, @"\AEski yedek siliniyor: (.*)\z", "Removing old backup: $1");
             Add(r, @"\Aİndirme başarısız: (.*)\z", "Download failed: $1");
+            Add(r, @"\ASon başarılı kontrol: (.*) · Son bilinen resmî sürüm: (.*)\z", "Last successful check: $1 · Last known official version: $2");
             Add(r, @"\AKurulu sürüm: \(uygulama dosyaları eksik\)\z", "Installed version: (application files missing)");
             Add(r, @"\AKurulu sürüm: (.*)\z", "Installed version: $1");
             Add(r, @"\AKurulum tarihi: (.*)\z", "Installation date: $1");
@@ -229,6 +297,20 @@ namespace DshPortable
             Add(r, @"\AGeri yükleme başarısız; mevcut sürüm yeniden yerine kondu\. (.*)\z", "Restore failed; the current version was put back in place. $1");
             Add(r, @"\ATamam\. Şimdi (.*) sürümü kurulu\.\z", "Done. Version $1 is now installed.");
             Add(r, @"\ADeğiştirdiğiniz sürüm yedek olarak duruyor: Backup\\(.*)\z", "The version you switched from is kept as a backup: Backup\\$1");
+            Add(r, @"\ASeçilen yedek noktası bulunamadı: (.*)\z", "Selected backup point was not found: $1");
+            Add(r, @"\ASeçilen yedekte uygulama kopyası yok: (.*)\z", "The selected backup has no application copy: $1");
+            Add(r, @"\ASeçilen yedekte veri kopyası yok: (.*)\z", "The selected backup has no data copy: $1");
+            Add(r, @"\ASeçilen yedek noktası: (.*)\z", "Selected backup point: $1");
+            Add(r, @"\AGeri yüklenecek sürüm: (.*)\z", "Version to restore: $1");
+            Add(r, @"\AGeri yüklenecek veri: Backup\\(.*)\z", "Data to restore: Backup\\$1");
+            Add(r, @"\AGeri yükleme öncesi verileriniz yedek olarak duruyor: Backup\\Data-after-(.*)\z", "Your data from before the restore is kept as a backup: Backup\\Data-after-$1");
+            Add(r, @"\ADeepSeek Harness (.*) sürümüne geri alınsın ve (.*) tarihli veri yedeği geri yüklensin mi\? O tarihten sonra yapılan verileriniz yedeklenip kenara alınır\.\z",
+                "Roll DeepSeek Harness back to version $1 and restore the data backup from $2? Data changed since then will be backed up and set aside.");
+            Add(r, @"\AUygulama (.*) sürümüne geri alınsın mı\? Verileriniz değişmeyecek\.\z", "Roll back the application to version $1? Your data will not be changed.");
+            Add(r, @"\A(.*) tarihli veri yedeği geri yüklensin mi\? Uygulama sürümü değişmeyecek; mevcut verileriniz yedeklenip kenara alınacak\.\z",
+                "Restore the data backup from $1? The application version will not change; your current data will be backed up and set aside.");
+            Add(r, @"\ATamam\. (.*) sürümü ve seçilen veri yedeği geri yüklendi\.\z", "Done. Version $1 and the selected data backup were restored.");
+            Add(r, @"\ATamam\. Şimdi (.*) sürümü kurulu; verileriniz değiştirilmedi\.\z", "Done. Version $1 is now installed; your data was not changed.");
             Add(r, @"\AKısayol hedefi anlaşılmadı: (.*) \(desktop ya da startmenu olmalı\)\.\z", "Unknown shortcut target: $1 (must be desktop or startmenu).");
             Add(r, @"\AKısayol oluşturuldu: (.*)\z", "Shortcut created: $1");
             Add(r, @"\AKısayol güncellendi: (.*)\z", "Shortcut updated: $1");

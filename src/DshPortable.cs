@@ -106,7 +106,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.3.1";
+        public const string ManagerVersion = "1.3.2";
         private const int FeedCacheFreshMinutes = 15;
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
@@ -411,31 +411,88 @@ namespace DshPortable
             return url.TrimEnd('/') + "/" + channel + ".yml";
         }
 
-        public Feed ReadFeed(string url)
+        private string FetchFeedTextOnce(string url)
         {
-            string text = null;
             try
             {
                 HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
                 request.Method = "GET";
                 request.UserAgent = "DSH-Portable/" + ManagerVersion;
-                // A failed feed edge returns 522 after about 10 seconds; fail at 8 and fall back quickly.
-                request.Timeout = 8000;
-                request.ReadWriteTimeout = 8000;
+                request.Timeout = 10000;
+                request.ReadWriteTimeout = 10000;
                 request.AllowAutoRedirect = true;
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
                 using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
                 {
-                    text = reader.ReadToEnd();
+                    return reader.ReadToEnd();
                 }
             }
             catch (Exception ex)
             {
                 throw new ToolException("Güncelleme kaynağı okunamadı (internet bağlantısı yok ya da sunucuya ulaşılamıyor). İnternet bağlantınızı kontrol edip yeniden deneyin. (" + Loc.SystemMessage(ex) + ")");
             }
-            Feed feed = ParseFeed(text);
-            SaveFeedCache(url, text);
-            return feed;
+        }
+
+        public Feed ReadFeed(string url)
+        {
+            // The official CDN intermittently routes a request to an edge that returns 522 after
+            // ~10 seconds while another edge answers 200 in under a second. Race five independent
+            // requests to the same official URL and use the first valid feed; a single flaky edge
+            // must not turn a normal update check into "cannot verify". All failures still surface.
+            const int attempts = 5;
+            try
+            {
+                if (ServicePointManager.DefaultConnectionLimit < attempts)
+                    ServicePointManager.DefaultConnectionLimit = attempts;
+            }
+            catch { }
+            object gate = new object();
+            // Do not dispose the event when the winner returns: the remaining attempts are
+            // background threads and still signal it when they finish.
+            ManualResetEvent finished = new ManualResetEvent(false);
+            {
+                string winningText = null;
+                Feed winningFeed = null;
+                Exception lastError = null;
+                int remaining = attempts;
+                for (int i = 0; i < attempts; i++)
+                {
+                    Thread worker = new Thread(delegate ()
+                    {
+                        string text = null;
+                        Feed feed = null;
+                        Exception error = null;
+                        try
+                        {
+                            text = FetchFeedTextOnce(url);
+                            feed = ParseFeed(text);
+                        }
+                        catch (Exception ex) { error = ex; }
+                        lock (gate)
+                        {
+                            if (winningText == null && feed != null)
+                            {
+                                winningText = text;
+                                winningFeed = feed;
+                                finished.Set();
+                            }
+                            else if (winningText == null && error != null)
+                            {
+                                lastError = error;
+                            }
+                            remaining--;
+                            if (remaining == 0) finished.Set();
+                        }
+                    });
+                    worker.IsBackground = true;
+                    worker.Start();
+                }
+                finished.WaitOne();
+                if (winningFeed == null)
+                    throw lastError ?? new ToolException("Güncelleme kaynağı okunamadı.");
+                SaveFeedCache(url, winningText);
+                return winningFeed;
+            }
         }
 
         private Feed ParseFeed(string text)

@@ -27,7 +27,8 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
 - **Hızlı ve kesintilere dayanıklı sürüm kontrolü** — son başarılı kontrol 15 dakikadan yeniyse sonuç açılışta
   önbellekten anında gösterilir; **Kontrol Et** canlı denetimi zorlar. Resmî akış geçici olarak yanıt vermezse
   son başarılı kontrol zamanı ve bilinen son sürüm gösterilir; `Updates` içinde imzası doğrulanmış daha yeni
-  bir resmî paket varsa o kullanılabilir.
+  bir resmî paket varsa o kullanılabilir. Canlı kontrolde aynı resmî adrese beş eşzamanlı istek gönderilir ve
+  ilk geçerli yanıt kullanılır; böylece tek bir sorunlu CDN kenarı kontrolü bozamaz.
 - **Uzun yollar** — yedekleme ve geri yükleme 260 karakter sınırının ötesindeki dosya yollarını destekleyen
   Windows `robocopy` aracıyla yapılır.
 - **Taşınabilir veri** — Electron kullanıcı verisi (`--user-data-dir`), `DSH_HOME`, paket yöneticisi deposu
@@ -180,6 +181,8 @@ Bu depodaki sürüm geliştirme sırasında ayrıntılı senaryolarla sınandı 
   `--diagnose`; aynı saniyede çakışmayan benzersiz yedek damgası
 - 1.3.1: gereksiz görülen **Teşhis** düğmesi ve teşhis penceresi arayüzden kaldırıldı; pencere eski sıkı boyutuna
   döndü. `--diagnose` komut satırı desteği isteğe bağlı olarak korundu.
+- 1.3.2: resmî güncelleme uç noktasının aralıklı `522` yanıtlarına karşı canlı kontrol beş eşzamanlı resmî
+  istek yarıştırır; ilk geçerli akış kullanılır. Beşi de başarısız olursa uyarı/önbellek davranışı korunur.
 - Uygulama tarafı ayrıca sahte model ve sahte MCP sunucularıyla sınandı: araç çağrıları, hata kodları, akış
   kopması, onay/ret, ekler, eklenti kur/kaldır, MCP (stdio + HTTP), Skills
 

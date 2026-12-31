@@ -23,7 +23,8 @@ KULLANIM
    - "EN / TR": sağ üstteki bu düğme arayüzü, yönetici çıktılarını ve hata mesajlarını
      anında İngilizceye ya da Türkçeye çevirir. Tercih Tools\portable-settings.ini içine yazılır;
      ilk açılışta sistemin arayüz dili Türkçe değilse İngilizce başlar.
-   - "Kontrol Et": resmî güncelleme kaynağını hemen, arka planda denetler.
+   - "Kontrol Et": resmî güncelleme kaynağını hemen, arka planda denetler. Aynı resmî adrese beş
+     eşzamanlı istek gönderilir; ilk geçerli yanıt kullanılır, beşi de başarısız olursa uyarı gösterilir.
    - Sürüm kontrolü pencerenin açılışını bekletmez: son başarılı kontrol 15 dakikadan yeniyse
      sonuç önbellekten anında gösterilir; değilse resmî kaynak arka planda denetlenir. Bu
      sırada Başlat kullanılabilir; işlem düğmeleri kontrol bitince açılır.

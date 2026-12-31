@@ -106,7 +106,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.3.2";
+        public const string ManagerVersion = "1.3.3";
         private const int FeedCacheFreshMinutes = 15;
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
@@ -1695,6 +1695,14 @@ namespace DshPortable
             info.WorkingDirectory = AppDir;
             info.UseShellExecute = false;
             info.EnvironmentVariables["DSH_HOME"] = dshHome;
+            info.EnvironmentVariables["DSH_SESSIONS_DIR"] = Path.Combine(dshHome, "sessions");
+            info.EnvironmentVariables["MNEMON_DATA_DIR"] = Path.Combine(dshHome, ".mnemon");
+            info.EnvironmentVariables["BILI_CONFIG_FILE"] = Path.Combine(dshHome, "billion-context", "billion-context.json");
+            info.EnvironmentVariables["BILI_SESSIONS_DIR"] = Path.Combine(dshHome, "billion-context", "sessions");
+            Directory.CreateDirectory(Path.Combine(dshHome, "sessions"));
+            Directory.CreateDirectory(Path.Combine(dshHome, ".mnemon"));
+            Directory.CreateDirectory(Path.Combine(dshHome, "billion-context", "sessions"));
+            Directory.CreateDirectory(Path.Combine(dshHome, "agent-compare"));
             info.EnvironmentVariables["PNPM_CONFIG_STORE_DIR"] = storeDir;
             info.EnvironmentVariables["PNPM_CONFIG_CACHE_DIR"] = Path.Combine(DataDir, "pnpm-cache");
             info.EnvironmentVariables["PNPM_CONFIG_STATE_DIR"] = Path.Combine(DataDir, "pnpm-state");

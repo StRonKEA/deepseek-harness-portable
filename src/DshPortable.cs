@@ -106,7 +106,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.3.3";
+        public const string ManagerVersion = "1.3.4";
         private const int FeedCacheFreshMinutes = 15;
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
@@ -1699,6 +1699,8 @@ namespace DshPortable
             info.EnvironmentVariables["MNEMON_DATA_DIR"] = Path.Combine(dshHome, ".mnemon");
             info.EnvironmentVariables["BILI_CONFIG_FILE"] = Path.Combine(dshHome, "billion-context", "billion-context.json");
             info.EnvironmentVariables["BILI_SESSIONS_DIR"] = Path.Combine(dshHome, "billion-context", "sessions");
+            info.EnvironmentVariables["MNEMON_CLI_PATH"] = Path.Combine(dshHome, "mnemon-cli", "bin", "mnemon.js");
+            info.EnvironmentVariables["AGENT_COMPARE_HOME"] = Path.Combine(dshHome, "agent-compare");
             Directory.CreateDirectory(Path.Combine(dshHome, "sessions"));
             Directory.CreateDirectory(Path.Combine(dshHome, ".mnemon"));
             Directory.CreateDirectory(Path.Combine(dshHome, "billion-context", "sessions"));

@@ -19,6 +19,9 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   (DeepSeek), dosya boyutu ve SHA-512 özetini doğrulamadan hiçbir dosyayı değiştirmez.
 - **Güncelleme ve geri alma** — yeni sürümü verileri yedekleyerek değiştirir; geri alma önceki sürüme döner,
   istenirse güncelleme öncesi veri yedeğini de geri yükler. Bozuk yedek değişiklik yapılmadan reddedilir.
+- **Sınırlı yedekleme** — her güncelleme ve geri alma bir zaman damgalı yedek noktası oluşturur (uygulama +
+  veri); en yeni **5** nokta saklanır, daha eski noktalar işlem başarıyla bitince otomatik silinir. `Backup`
+  klasörüne elle koyduğunuz klasörlere dokunulmaz.
 - **Kesintilere dayanıklı güncelleme** — resmî akış geçici olarak yanıt vermezse son başarılı akış bilgisi
   önbellekten ya da `Updates` içinde duran, imzası doğrulanmış daha yeni bir resmî kurulum paketi kullanılır.
 - **Uzun yollar** — yedekleme ve geri yükleme 260 karakter sınırının ötesindeki dosya yollarını destekleyen
@@ -32,6 +35,10 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   boyunca kaydı kendine alır; bağlantılar yine taşınabilir ortamla açılır.
 - **Güvenli çalışma** — aynı klasör için tek yönetici penceresi, tek seferde tek değişiklik; işlem sürerken
   pencere kapatılamaz; uygulama açıkken güncelleme reddedilir.
+- **İki dil** — Türkçe ve İngilizce arayüz, komut satırı çıktıları ve hata mesajları. Sağ üstteki **EN / TR**
+  düğmesiyle anında değişir ve tercih `Tools\portable-settings.ini` dosyasına yazılır.
+- **Takılmayan sürüm kontrolü** — pencere açılır açılmaz kurulu sürüm gösterilir; resmî kaynak arka planda
+  denetlenir, bu sırada Başlat kullanılabilir kalır. Güncelleme/geri alma düğmeleri ancak kontrol bitince açılır.
 - **Koyu temalı sade arayüz** ve tam komut satırı desteği.
 
 ## Kullanım
@@ -57,6 +64,7 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
 | `DSH-Portable.exe --install` / `--update` | Kurulu değilse kurar, kuruluysa en son sürüme günceller |
 | `DSH-Portable.exe --install-file <dosya>` | Önceden indirilmiş resmî kurulum dosyasıyla kurar/günceller |
 | `DSH-Portable.exe --check` | Yalnızca kurulu ve resmî kaynaktaki sürümü raporlar |
+| `DSH-Portable.exe --lang tr\|en` | Arayüz dilini bu çalıştırma için geçici olarak seçer (kaydetmez) |
 | `DSH-Portable.exe --rollback` | Önceki sürüme döner (`--restore-data` veri yedeğini de geri yükler, `--no-data` atlar) |
 | `DSH-Portable.exe --launch` | Uygulamayı pencere açmadan başlatır |
 | `DSH-Portable.exe --shortcut [desktop\|startmenu]` | Kısayol oluşturur (kurulumdan sonra; varsayılan ikisi) |
@@ -130,8 +138,10 @@ docs\screenshots\          Ekran görüntüleri
   paketten gömülü 7-Zip ile `App.new` klasörüne çıkarılır, doğrulanır, `App` ile yer değiştirir; hata olursa
   önceki sürüm geri konur.
 - **Yedekler**: güncellemeden önce `Data\dsh-home` (önbellek ve çalışma zamanları hariç) ve Electron ayarları
-  `Backup\Data-before-*` içine kopyalanır; yalnız en yeni çift saklanır. Geri almada güncel veri silinmez,
-  `Backup\Data-after-*` içine alınır. Kopyalama `robocopy /E` ile yapılır; yarım kalan yedek temizlenir.
+  `Backup\Data-before-*` içine kopyalanır. Geri almada güncel veri silinmez, `Backup\Data-after-*` içine
+  alınır. Kopyalama `robocopy /E` ile yapılır; yarım kalan yedek temizlenir. Başarılı işlem sonunda aynı
+  zaman damgasına ait `App-*` / `Data-*` klasörleri tek bir nokta sayılır; en yeni 5 nokta tutulur. Bu
+  yöneticinin oluşturmadığı klasörler (ör. elle aldığınız kopya) silinmez.
 - **Kaynak kesintisi**: başarıyla okunan son akış `Tools\feed-*.yml` olarak saklanır. Akış okunamazsa önce
   `Updates` içindeki imzası doğrulanmış daha yeni paket, yoksa önbellekteki son sürüm bilgisi kullanılır.
 
@@ -146,6 +156,9 @@ Bu depodaki sürüm geliştirme sırasında ayrıntılı senaryolarla sınandı 
 - Klasörü başka diske/ Türkçe-boşluklu yola taşıma, çalışırken kopyalama, kısayol onarımı, `dsh://` yönlendirmesi
 - `app.asar` silinmiş bozuk kurulumun tespiti ve üzerine temiz kurulum
 - Paket dışına veri taşma denetimi (Belgeler, AppData, kayıt defteri, başlangıç öğeleri karşılaştırmalı tarama)
+- 1.2.0: yedek saklama (6 zaman damgalı noktadan eskisi silinir, elle konan klasör korunur), TR/EN arayüz
+  geçişi ve kayıtlı dil tercihi, İngilizce komut satırı çıktıları, açılışta kontrol sürerken Başlat düğmesinin
+  kullanılabilir kalması
 - Uygulama tarafı ayrıca sahte model ve sahte MCP sunucularıyla sınandı: araç çağrıları, hata kodları, akış
   kopması, onay/ret, ekler, eklenti kur/kaldır, MCP (stdio + HTTP), Skills
 

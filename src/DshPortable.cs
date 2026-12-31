@@ -36,7 +36,7 @@ namespace DshPortable
 {
     internal sealed class ToolException : Exception
     {
-        public ToolException(string message) : base(message) { }
+        public ToolException(string message) : base(Loc.Engine(message)) { }
     }
 
     internal sealed class Feed
@@ -94,7 +94,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.1.0";
+        public const string ManagerVersion = "1.2.0";
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
         private const string AppProcessName = "DeepSeek Harness";
@@ -198,6 +198,7 @@ namespace DshPortable
         public void Say(string text)
         {
             if (text == null) return;
+            text = Loc.Engine(text);
             if (Log != null) { try { Log(text); } catch { } }
             if (CliMode && consoleAttached) { try { Console.WriteLine(text); } catch { } }
             try
@@ -219,12 +220,13 @@ namespace DshPortable
         private bool Confirm(string question, bool autoYes)
         {
             if (autoYes) return true;
+            question = Loc.Engine(question);
             if (ConfirmHandler != null) { try { return ConfirmHandler(question); } catch { return false; } }
             if (CliMode && consoleAttached)
             {
                 try
                 {
-                    Console.Write(question + " (E/H): ");
+                    Console.Write(question + (Loc.IsEnglish ? " (Y/N): " : " (E/H): "));
                     string answer = Console.ReadLine();
                     return answer != null && Regex.IsMatch(answer.Trim(), "^(E|e|Y|y)$");
                 }
@@ -404,8 +406,9 @@ namespace DshPortable
                 HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
                 request.Method = "GET";
                 request.UserAgent = "DSH-Portable/" + ManagerVersion;
-                request.Timeout = 20000;
-                request.ReadWriteTimeout = 20000;
+                // A failed feed edge returns 522 after about 10 seconds; fail at 8 and fall back quickly.
+                request.Timeout = 8000;
+                request.ReadWriteTimeout = 8000;
                 request.AllowAutoRedirect = true;
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
                 using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
@@ -415,7 +418,7 @@ namespace DshPortable
             }
             catch (Exception ex)
             {
-                throw new ToolException("Güncelleme kaynağı okunamadı (internet bağlantısı yok ya da sunucuya ulaşılamıyor). İnternet bağlantınızı kontrol edip yeniden deneyin. (" + ex.Message + ")");
+                throw new ToolException("Güncelleme kaynağı okunamadı (internet bağlantısı yok ya da sunucuya ulaşılamıyor). İnternet bağlantınızı kontrol edip yeniden deneyin. (" + Loc.SystemMessage(ex) + ")");
             }
             Feed feed = ParseFeed(text);
             SaveFeedCache(url, text);
@@ -877,15 +880,51 @@ namespace DshPortable
             return GetBackups("App-*").Count > 0;
         }
 
-        // Keeps only the newest backup pair so the folder does not grow without limit.
+        private const int MaxBackupPoints = 5;
+
+        // One backup point is a timestamp: its App copy plus the matching Data-before/Data-after copy.
+        // Keep the five newest points (and always the one just produced) so Backup cannot grow without limit.
         private void PruneBackups(string[] keep)
         {
-            foreach (string dir in GetBackups("*"))
+            if (!Directory.Exists(BackupDir)) return;
+            HashSet<string> pinned = new HashSet<string>(StringComparer.Ordinal);
+            if (keep != null)
             {
+                foreach (string name in keep)
+                {
+                    if (!string.IsNullOrEmpty(name)) pinned.Add(StampOf(name));
+                }
+            }
+            Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (string path in Directory.GetDirectories(BackupDir))
+            {
+                string dir = path;
                 string name = Path.GetFileName(dir);
-                if (keep != null && Array.IndexOf(keep, name) >= 0) continue;
-                Say("Eski yedek siliniyor: " + name);
-                RemoveTree(dir);
+                // Backup\ may also contain folders the user copied there by hand; never touch those.
+                if (!name.StartsWith("App-", StringComparison.OrdinalIgnoreCase) &&
+                    !name.StartsWith("Data-before-", StringComparison.OrdinalIgnoreCase) &&
+                    !name.StartsWith("Data-after-", StringComparison.OrdinalIgnoreCase)) continue;
+                string stamp = StampOf(dir);
+                List<string> group;
+                if (!groups.TryGetValue(stamp, out group)) { group = new List<string>(); groups.Add(stamp, group); }
+                group.Add(dir);
+            }
+            List<string> stamps = new List<string>(groups.Keys);
+            stamps.Sort(delegate (string a, string b) { return string.CompareOrdinal(b, a); });
+            int kept = 0;
+            foreach (string stamp in stamps)
+            {
+                if (pinned.Contains(stamp) || kept < MaxBackupPoints)
+                {
+                    kept++;
+                    continue;
+                }
+                foreach (string dir in groups[stamp])
+                {
+                    string name = Path.GetFileName(dir);
+                    Say("Eski yedek siliniyor: " + name);
+                    RemoveTree(dir);
+                }
             }
         }
 
@@ -976,7 +1015,7 @@ namespace DshPortable
                     if (attempt < 3) Thread.Sleep(2000);
                 }
             }
-            throw new ToolException("İndirme başarısız: " + (last != null ? last.Message : "bilinmeyen hata"));
+            throw new ToolException("İndirme başarısız: " + (last != null ? Loc.SystemMessage(last) : Loc.T("bilinmeyen hata")));
         }
 
         // ---------------------------------------------------------------- install / update
@@ -1202,6 +1241,7 @@ namespace DshPortable
                 RestoreData(dataBackup, "Data-after-" + stamp);
             }
             WriteState(targetVersion, stateVersion ?? current, "rollback");
+            try { PruneBackups(new string[] { keptApp, restore ? "Data-after-" + stamp : null }); } catch { }
             Say("");
             Say("Tamam. Şimdi " + targetVersion + " sürümü kurulu.");
             if (restore) Say("Veriler güncelleme öncesi yedekten geri yüklendi.");
@@ -1353,7 +1393,7 @@ namespace DshPortable
             link.Arguments = "--launch";
             link.WorkingDirectory = Root;
             link.IconLocation = ExePath + ",0";
-            link.Description = "DeepSeek Harness (Taşınabilir)";
+            link.Description = Loc.T("DeepSeek Harness (Taşınabilir)");
             link.Save();
             try { Marshal.FinalReleaseComObject(link); Marshal.FinalReleaseComObject(shell); } catch { }
         }
@@ -1650,8 +1690,11 @@ namespace DshPortable
         private ProgressBarEx progress;
         private Panel logPanel;
         private TextBox logBox;
-        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut;
+        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut, btnLanguage;
         private bool busy;
+        private bool checking;
+        private int checkSequence;
+        private CheckResult lastResult;
         private string installedVersion;
         private string feedVersion;
         private bool feedOk;
@@ -1666,7 +1709,7 @@ namespace DshPortable
             engine.Progress = delegate (int percent) { SetProgress(percent); };
             engine.ConfirmHandler = delegate (string question)
             {
-                return MessageBox.Show(this, question + "\r\n\r\nDevam edilsin mi?", "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                return MessageBox.Show(this, question + "\r\n\r\n" + Loc.T("Devam edilsin mi?"), "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             };
             BuildUi();
             Shown += delegate { try { engine.RefreshStaleShortcuts(); } catch { } StartCheck(); };
@@ -1689,7 +1732,7 @@ namespace DshPortable
 
         private void BuildUi()
         {
-            Text = "DeepSeek Harness — Taşınabilir Yönetici";
+            Text = Loc.T("DeepSeek Harness — Taşınabilir Yönetici");
             Font = new Font("Segoe UI", 9F);
             BackColor = Theme.WindowBg;
             ForeColor = Theme.StatusText;
@@ -1727,14 +1770,20 @@ namespace DshPortable
 
             titleLabel = MakeLabel("DeepSeek Harness", 15F, FontStyle.Bold, Theme.TitleText, 84, 14, true);
             Controls.Add(titleLabel);
-            subtitleLabel = MakeLabel("Taşınabilir Yönetici", 9F, FontStyle.Regular, Theme.Muted, 86, 44, true);
+            subtitleLabel = MakeLabel(Loc.T("Taşınabilir Yönetici"), 9F, FontStyle.Regular, Theme.Muted, 86, 44, true);
             Controls.Add(subtitleLabel);
+
+            btnLanguage = new FlatButton();
+            btnLanguage.Location = new Point(S(526), S(16));
+            btnLanguage.Size = new Size(S(52), S(28));
+            btnLanguage.Click += delegate { ToggleLanguage(); };
+            Controls.Add(btnLanguage);
 
             dot = new DotControl();
             dot.Location = new Point(S(22), S(98));
             dot.Size = new Size(S(10), S(10));
             Controls.Add(dot);
-            statusLabel = MakeLabel("Sürüm kontrol ediliyor…", 10.5F, FontStyle.Bold, Theme.StatusText, 40, 89, true);
+            statusLabel = MakeLabel(Loc.T("Sürüm kontrol ediliyor…"), 10.5F, FontStyle.Bold, Theme.StatusText, 40, 89, true);
             Controls.Add(statusLabel);
             detailLabel = MakeLabel("", 8.75F, FontStyle.Regular, Theme.Muted, 40, 113, false);
             detailLabel.Size = new Size(S(538), S(20));
@@ -1755,21 +1804,21 @@ namespace DshPortable
             btnLaunch = new FlatButton();
             btnLaunch.Location = new Point(S(202), S(162));
             btnLaunch.Size = new Size(S(126), S(36));
-            btnLaunch.Text = "Başlat";
+            btnLaunch.Text = Loc.T("Başlat");
             btnLaunch.Click += delegate { OnLaunch(); };
             Controls.Add(btnLaunch);
 
             btnRollback = new FlatButton();
             btnRollback.Location = new Point(S(336), S(162));
             btnRollback.Size = new Size(S(112), S(36));
-            btnRollback.Text = "Geri Al";
+            btnRollback.Text = Loc.T("Geri Al");
             btnRollback.Click += delegate { OnRollback(); };
             Controls.Add(btnRollback);
 
             btnShortcut = new FlatButton();
             btnShortcut.Location = new Point(S(456), S(162));
             btnShortcut.Size = new Size(S(122), S(36));
-            btnShortcut.Text = "Kısayol";
+            btnShortcut.Text = Loc.T("Kısayol");
             btnShortcut.Click += delegate { OnShortcut(); };
             Controls.Add(btnShortcut);
 
@@ -1802,10 +1851,44 @@ namespace DshPortable
             logPanel.Controls.Add(logBox);
             Controls.Add(logPanel);
 
-            footerLabel = MakeLabel("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır.", 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
+            footerLabel = MakeLabel(Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır."), 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
             Controls.Add(footerLabel);
 
+            btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
             UpdateButtons();
+        }
+
+        private void ApplyLanguage()
+        {
+            Text = Loc.T("DeepSeek Harness — Taşınabilir Yönetici");
+            subtitleLabel.Text = Loc.T("Taşınabilir Yönetici");
+            btnLaunch.Text = Loc.T("Başlat");
+            btnRollback.Text = Loc.T("Geri Al");
+            btnShortcut.Text = Loc.T("Kısayol");
+            footerLabel.Text = Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır.");
+            btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
+        }
+
+        private void ToggleLanguage()
+        {
+            if (busy) return;
+            Loc.SetLanguage(Loc.IsEnglish ? "tr" : "en", true);
+            ApplyLanguage();
+            if (checking) { ApplyCheckingStatus(); UpdateButtons(); return; }
+            if (lastResult != null) RenderResult(lastResult);
+            else UpdateButtons();
+        }
+
+        private void ApplyCheckingStatus()
+        {
+            string installedNow = installedVersion ?? (IsInstalledSafe() ? Engine.GetAppVersion(engine.AppDir) : null);
+            statusLabel.Text = installedNow != null ? Loc.F("Kurulu sürüm: {0} · Güncelleme kontrol ediliyor…", installedNow) : Loc.T("Sürüm kontrol ediliyor…");
+            detailLabel.Text = Loc.T("Bağlantı kuruluyor…");
+        }
+
+        private bool IsInstalledSafe()
+        {
+            try { return engine.IsInstalled(); } catch { return false; }
         }
 
         // The icon frames are PNG-compressed, which Icon.ToBitmap cannot convert; read the frame directly.
@@ -1851,7 +1934,7 @@ namespace DshPortable
             if (busy)
             {
                 e.Cancel = true;
-                try { detailLabel.Text = "İşlem sürüyor — bitmesini bekleyin."; } catch { }
+                try { detailLabel.Text = Loc.T("İşlem sürüyor — bitmesini bekleyin."); } catch { }
                 return;
             }
             base.OnFormClosing(e);
@@ -1891,16 +1974,17 @@ namespace DshPortable
 
         private void StartCheck()
         {
-            if (busy) return;
-            busy = true;
-            statusLabel.Text = "Sürüm kontrol ediliyor…";
-            detailLabel.Text = "";
+            if (busy || checking) return;
+            checking = true;
+            int sequence = ++checkSequence;
+            installedVersion = IsInstalledSafe() ? Engine.GetAppVersion(engine.AppDir) : null;
+            ApplyCheckingStatus();
             dot.DotColor = Theme.Neutral;
             UpdateButtons();
             Thread thread = new Thread(delegate ()
             {
                 CheckResult result = engine.Check(false);
-                try { BeginInvoke(new Action(delegate { OnChecked(result); })); } catch { }
+                try { BeginInvoke(new Action(delegate { if (sequence == checkSequence && !busy) OnChecked(result); })); } catch { }
             });
             thread.IsBackground = true;
             thread.Start();
@@ -1908,37 +1992,45 @@ namespace DshPortable
 
         private void OnChecked(CheckResult result)
         {
-            busy = false;
+            checking = false;
+            RenderResult(result);
+        }
+
+        private void RenderResult(CheckResult result)
+        {
+            lastResult = result;
             installedVersion = result.Installed;
             feedVersion = result.FeedVersion;
             feedOk = result.FeedOk;
             checkError = result.Error;
             string installedAt = engine.GetStateValue("installedAt");
             string feedText = feedOk
-                ? (result.Offline ? ("Çevrimdışı doğrulanmış sürüm: " + feedVersion + " · Resmî güncelleme kaynağı şu an yanıt vermiyor") : ("Resmî kaynaktaki sürüm: " + feedVersion))
-                : "Sürüm kontrolü yapılamadı — resmî güncelleme sunucusuna ulaşılamıyor";
+                ? (result.Offline ? Loc.F("Çevrimdışı doğrulanmış sürüm: {0} · Resmî güncelleme kaynağı şu an yanıt vermiyor", feedVersion) : Loc.F("Resmî kaynaktaki sürüm: {0}", feedVersion))
+                : Loc.T("Sürüm kontrolü yapılamadı — resmî güncelleme sunucusuna ulaşılamıyor");
             if (installedVersion == null)
             {
                 dot.DotColor = feedOk ? Theme.Neutral : Theme.Warn;
-                statusLabel.Text = "DeepSeek Harness kurulu değil";
-                detailLabel.Text = feedOk ? (feedText + " · Kurmak için \"Kur\" düğmesine basın") : feedText;
+                statusLabel.Text = Loc.T("DeepSeek Harness kurulu değil");
+                detailLabel.Text = feedOk ? (feedText + Loc.T(" · Kurmak için \"Kur\" düğmesine basın")) : feedText;
             }
             else if (feedOk && Engine.VersionNewer(feedVersion, installedVersion))
             {
                 dot.DotColor = Theme.Warn;
-                statusLabel.Text = "Yeni sürüm hazır: " + feedVersion;
-                detailLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncellemek için \"Güncelle\" düğmesine basın" + (result.Offline ? " · Çevrimdışı doğrulanmış paket kullanılacak" : "");
+                statusLabel.Text = Loc.F("Yeni sürüm hazır: {0}", feedVersion);
+                detailLabel.Text = result.Offline
+                    ? Loc.F("Kurulu sürüm: {0} · Güncellemek için \"Güncelle\" düğmesine basın · Çevrimdışı doğrulanmış paket kullanılacak", installedVersion)
+                    : Loc.F("Kurulu sürüm: {0} · Güncellemek için \"Güncelle\" düğmesine basın", installedVersion);
             }
             else if (feedOk)
             {
                 dot.DotColor = Theme.Ok;
-                statusLabel.Text = "Kurulu sürüm: " + installedVersion + " · Güncel";
-                detailLabel.Text = feedText + (string.IsNullOrEmpty(installedAt) ? "" : " · Kurulum: " + installedAt);
+                statusLabel.Text = Loc.F("Kurulu sürüm: {0} · Güncel", installedVersion);
+                detailLabel.Text = feedText + (string.IsNullOrEmpty(installedAt) ? "" : Loc.T(" · Kurulum: ") + installedAt);
             }
             else
             {
                 dot.DotColor = Theme.Warn;
-                statusLabel.Text = "Kurulu sürüm: " + installedVersion;
+                statusLabel.Text = Loc.F("Kurulu sürüm: {0}", installedVersion);
                 detailLabel.Text = feedText;
             }
             UpdateButtons();
@@ -1949,26 +2041,30 @@ namespace DshPortable
             bool installed = installedVersion != null;
             bool newer = installed && feedOk && Engine.VersionNewer(feedVersion, installedVersion);
             btnLaunch.Enabled = !busy && installed;
-            btnMain.Enabled = !busy && (!installed || newer || !feedOk);
-            if (!installed) btnMain.Text = (feedOk && feedVersion != null) ? "Kur (" + feedVersion + ")" : "Kur";
-            else if (newer) btnMain.Text = "Güncelle (" + feedVersion + ")";
-            else btnMain.Text = "Güncelle";
+            btnMain.Enabled = !busy && !checking && (!installed || newer || !feedOk);
+            if (!installed) btnMain.Text = (feedOk && feedVersion != null) ? Loc.F("Kur ({0})", feedVersion) : Loc.T("Kur");
+            else if (newer) btnMain.Text = Loc.F("Güncelle ({0})", feedVersion);
+            else btnMain.Text = Loc.T("Güncelle");
             // The recommended next step is the highlighted one.
             bool launchIsPrimary = installed && !newer;
             btnMain.Primary = !launchIsPrimary;
             btnLaunch.Primary = launchIsPrimary;
-            btnRollback.Enabled = !busy && engine.HasAppBackup();
-            btnShortcut.Enabled = !busy && installed;
+            btnRollback.Enabled = !busy && !checking && engine.HasAppBackup();
+            btnShortcut.Enabled = !busy && !checking && installed;
+            btnLanguage.Enabled = !busy;
         }
 
         private void RunOperation(string kind, Action work)
         {
-            if (busy) return;
+            if (busy || checking) return;
             busy = true;
+            checking = false;
+            checkSequence++;
+            lastResult = null;
             UpdateButtons();
-            if (kind == "install") statusLabel.Text = "Kuruluyor…";
-            else if (kind == "update") statusLabel.Text = "Güncelleniyor…";
-            else if (kind == "rollback") statusLabel.Text = "Geri alınıyor…";
+            if (kind == "install") statusLabel.Text = Loc.T("Kuruluyor…");
+            else if (kind == "update") statusLabel.Text = Loc.T("Güncelleniyor…");
+            else if (kind == "rollback") statusLabel.Text = Loc.T("Geri alınıyor…");
             dot.DotColor = Theme.Neutral;
             progress.Marquee = true;
             Thread thread = new Thread(delegate ()
@@ -1989,16 +2085,16 @@ namespace DshPortable
             progress.Value = 0;
             if (error != null)
             {
-                AppendLog("HATA: " + error);
+                AppendLog(Loc.F("HATA: {0}", error));
                 MessageBox.Show(this, error, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             else if (kind == "install" || kind == "update")
             {
                 string installed = Engine.GetAppVersion(engine.AppDir);
-                if (installed != null && MessageBox.Show(this, "DeepSeek Harness " + installed + " hazır.\r\n\r\nŞimdi açılsın mı?", "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                if (installed != null && MessageBox.Show(this, Loc.F("DeepSeek Harness {0} hazır.\r\n\r\nŞimdi açılsın mı?", installed), "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
-                    try { engine.Launch(null); AppendLog("Uygulama başlatıldı."); }
-                    catch (Exception ex) { AppendLog("HATA: " + ex.Message); }
+                    try { engine.Launch(null); AppendLog(Loc.T("Uygulama başlatıldı.")); }
+                    catch (Exception ex) { AppendLog(Loc.F("HATA: {0}", Loc.SystemMessage(ex))); }
                 }
             }
             StartCheck();
@@ -2006,11 +2102,12 @@ namespace DshPortable
 
         private void OnLaunch()
         {
-            try { engine.Launch(null); AppendLog("Uygulama başlatıldı."); }
+            try { engine.Launch(null); AppendLog(Loc.T("Uygulama başlatıldı.")); }
             catch (Exception ex)
             {
-                AppendLog("HATA: " + ex.Message);
-                MessageBox.Show(this, ex.Message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string message = Loc.SystemMessage(ex);
+                AppendLog(Loc.F("HATA: {0}", message));
+                MessageBox.Show(this, message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -2021,7 +2118,7 @@ namespace DshPortable
                 RunOperation("install", delegate { engine.Update(null, false, true); });
                 return;
             }
-            string question = "Kaynak kontrol edilsin ve yeni sürüm varsa güncellensin mi? (Verileriniz korunur)";
+            string question = Loc.T("Kaynak kontrol edilsin ve yeni sürüm varsa güncellensin mi? (Verileriniz korunur)");
             if (MessageBox.Show(this, question, "DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             RunOperation("update", delegate { engine.Update(null, false, true); });
         }
@@ -2036,12 +2133,13 @@ namespace DshPortable
             try
             {
                 System.Collections.Generic.List<string> created = engine.CreateShortcuts("all");
-                MessageBox.Show(this, "Kısayol oluşturuldu:\r\n\r\n" + string.Join("\r\n", created.ToArray()), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, Loc.F("Kısayol oluşturuldu:\r\n\r\n{0}", string.Join("\r\n", created.ToArray())), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                AppendLog("HATA: " + ex.Message);
-                MessageBox.Show(this, ex.Message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string message = Loc.SystemMessage(ex);
+                AppendLog(Loc.F("HATA: {0}", message));
+                MessageBox.Show(this, message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }
@@ -2058,6 +2156,7 @@ namespace DshPortable
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
             }
             catch { }
+            Loc.Initialize(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Tools", "portable-settings.ini"));
 
             string mode = null;
             string installFile = null;
@@ -2083,6 +2182,9 @@ namespace DshPortable
                     case "--rollback": if (mode == null) mode = "rollback"; break;
                     case "--restore-data": restoreData = true; break;
                     case "--no-data": noData = true; break;
+                    case "--lang":
+                        if (i + 1 < args.Length) Loc.SetLanguage(args[++i], false);
+                        break;
                     case "--launch": if (mode == null) mode = "launch"; break;
                     case "--shortcut":
                         if (mode == null) mode = "shortcut";
@@ -2116,7 +2218,7 @@ namespace DshPortable
                 }
                 catch (Exception ex)
                 {
-                    engine.Say("HATA: " + ex.Message);
+                    engine.Say("HATA: " + Loc.SystemMessage(ex));
                     return 1;
                 }
             }
@@ -2128,7 +2230,7 @@ namespace DshPortable
             catch { guiLock = null; createdNew = true; }
             if (!createdNew)
             {
-                try { MessageBox.Show("DeepSeek Harness Yöneticisi bu klasör için zaten açık. Açık olan pencereyi kullanın.", "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information); } catch { }
+                try { MessageBox.Show(Loc.T("DeepSeek Harness Yöneticisi bu klasör için zaten açık. Açık olan pencereyi kullanın."), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information); } catch { }
                 return 0;
             }
             try

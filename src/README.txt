@@ -18,6 +18,12 @@ KULLANIM
      ekler; kısayol yönetici penceresini açmadan uygulamayı doğrudan başlatır. Klasörü
      taşıdıysanız kısayolu yeni yerden "Kısayol" düğmesiyle yenileyin (yönetici eski yolu
      gösteren kısayolu ilk açılışta kendiliğinden de düzeltir).
+   - "EN / TR": sağ üstteki bu düğme arayüzü, yönetici çıktılarını ve hata mesajlarını
+     anında İngilizceye ya da Türkçeye çevirir. Tercih Tools\portable-settings.ini içine yazılır;
+     ilk açılışta sistemin arayüz dili Türkçe değilse İngilizce başlar.
+   - Sürüm kontrolü pencerenin açılışını bekletmez: kurulu sürüm hemen görünür, resmî kaynak
+     arka planda denetlenir. Bu sırada Başlat kullanılabilir; Güncelle ve Geri Al kontrol
+     bitince açılır.
 3. Yönetici izni gerekmez. Bilgisayarda Node.js, Python vb. kurulu olması gerekmez.
 4. Uygulamayı tamamen kapatmak için sağ alttaki sistem tepsisindeki (saat yanı) simgeye
    sağ tıklayıp "Quit DeepSeek Harness" seçin. Penceredeki çarpı sadece gizler; görevler
@@ -29,6 +35,7 @@ DSH-Portable.exe --install            Kurulu değilse kurar, kuruluysa güncelle
 DSH-Portable.exe --update             (aynısı)
 DSH-Portable.exe --install-file X     Önceden indirilmiş resmî kurulum dosyasıyla kurar/günceller
 DSH-Portable.exe --check              Yalnızca sürüm kontrolü yapar
+DSH-Portable.exe --lang tr|en         Arayüz dilini bu çalıştırma için geçici olarak seçer
 DSH-Portable.exe --rollback           Önceki sürüme döner
     --restore-data                    veri yedeğini de geri yükler
     --no-data                         veri geri yüklemeyi atlar
@@ -46,7 +53,9 @@ Data\     Bütün kullanıcı verileriniz: oturumlar ve sohbet geçmişi, taslak
           sağlayıcı/model ayarları, MCP sunucuları, Skills, eklentiler, profil, çalışma alanı
           listesi, uygulama ayarları, paketli Python çalışma zamanı.
 Tools\    Resmî paketten alınmış 7-Zip açıcı ve lisans dosyaları; kurulum durumu.
-Backup\   Güncelleme ve geri alma sırasında alınan yedekler.
+Backup\   Güncelleme ve geri alma sırasında alınan yedekler. En yeni 5 zaman damgalı nokta
+          (App-* + Data-before-* / Data-after-*) saklanır; eski noktalar başarılı işlem sonunda
+          otomatik silinir. Buraya elle koyduğunuz klasörler silinmez.
 Updates\  İndirilen kurulum dosyası ve çıkarma günlüğü (güncelleme sonrası kurulum dosyası silinir).
 
 GÜVENLİK

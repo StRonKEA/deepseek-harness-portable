@@ -36,6 +36,7 @@ $cscArgs = @(
     ('/resource:"' + (Join-Path $res 'license.gz') + '",res.license'),
     ('/resource:"' + (Join-Path $res 'readme.gz') + '",res.readme'),
     ('/resource:"' + (Join-Path $res 'tray.ico') + '",res.icon'),
+    ('"' + (Join-Path $src 'Localization.cs') + '"'),
     ('"' + (Join-Path $src 'DshPortable.cs') + '"')
 )
 $p = Start-Process -FilePath $csc -ArgumentList $cscArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput (Join-Path $out 'csc.out') -RedirectStandardError (Join-Path $out 'csc.err')

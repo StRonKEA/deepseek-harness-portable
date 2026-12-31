@@ -106,7 +106,7 @@ namespace DshPortable
 
     internal sealed class Engine
     {
-        public const string ManagerVersion = "1.3.0";
+        public const string ManagerVersion = "1.3.1";
         private const int FeedCacheFreshMinutes = 15;
         private const string Publisher = "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.";
         private const string AppExeName = "DeepSeek Harness.exe";
@@ -1963,7 +1963,7 @@ namespace DshPortable
         private ProgressBarEx progress;
         private Panel logPanel;
         private TextBox logBox;
-        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut, btnLanguage, btnCheck, btnDiagnostics;
+        private FlatButton btnMain, btnLaunch, btnRollback, btnShortcut, btnLanguage, btnCheck;
         private bool busy;
         private bool checking;
         private int checkSequence;
@@ -2010,7 +2010,7 @@ namespace DshPortable
             BackColor = Theme.WindowBg;
             ForeColor = Theme.StatusText;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(S(600), S(496));
+            ClientSize = new Size(S(600), S(452));
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -2102,15 +2102,8 @@ namespace DshPortable
             btnShortcut.Click += delegate { OnShortcut(); };
             Controls.Add(btnShortcut);
 
-            btnDiagnostics = new FlatButton();
-            btnDiagnostics.Location = new Point(S(22), S(206));
-            btnDiagnostics.Size = new Size(S(150), S(30));
-            btnDiagnostics.Text = Loc.T("Teşhis");
-            btnDiagnostics.Click += delegate { OnDiagnostics(); };
-            Controls.Add(btnDiagnostics);
-
             logPanel = new Panel();
-            logPanel.Location = new Point(S(22), S(254));
+            logPanel.Location = new Point(S(22), S(212));
             logPanel.Size = new Size(S(556), S(204));
             logPanel.BackColor = Theme.WindowBg;
             logPanel.Paint += delegate (object sender, PaintEventArgs e)
@@ -2138,7 +2131,7 @@ namespace DshPortable
             logPanel.Controls.Add(logBox);
             Controls.Add(logPanel);
 
-            footerLabel = MakeLabel(Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır."), 8F, FontStyle.Regular, Theme.Muted2, 22, 468, true);
+            footerLabel = MakeLabel(Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır."), 8F, FontStyle.Regular, Theme.Muted2, 22, 426, true);
             Controls.Add(footerLabel);
 
             btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
@@ -2153,7 +2146,6 @@ namespace DshPortable
             btnRollback.Text = Loc.T("Yedekten Yükle");
             btnShortcut.Text = Loc.T("Kısayol");
             btnCheck.Text = Loc.T("Kontrol Et");
-            btnDiagnostics.Text = Loc.T("Teşhis");
             footerLabel.Text = Loc.T("Kurulum dosyası yalnızca resmî kaynaktan gelir; imza her zaman, SHA-512 özeti kaynak erişilebilirse doğrulanır.");
             btnLanguage.Text = Loc.IsEnglish ? "TR" : "EN";
             if (!checking && lastResult == null)
@@ -2368,7 +2360,6 @@ namespace DshPortable
             btnShortcut.Enabled = !busy && !checking && installed;
             btnLanguage.Enabled = !busy;
             btnCheck.Enabled = !busy && !checking;
-            btnDiagnostics.Enabled = !busy && !checking;
         }
 
         private void RunOperation(string kind, Action work)
@@ -2555,68 +2546,6 @@ namespace DshPortable
             BackupPoint selected = chosen;
             bool selectedApp = restoreApp, selectedData = restoreData;
             RunOperation("restore", delegate { engine.RestoreBackup(selected.Stamp, selectedApp, selectedData, false); });
-        }
-
-        private void OnDiagnostics()
-        {
-            string report;
-            try { report = engine.BuildHealthReport(); }
-            catch (Exception ex)
-            {
-                string message = Loc.SystemMessage(ex);
-                AppendLog(Loc.F("HATA: {0}", message));
-                MessageBox.Show(this, message, "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
-            using (Form dlg = new Form())
-            {
-                dlg.Text = Loc.T("Teşhis ve sağlık raporu");
-                dlg.ClientSize = new Size(S(620), S(458));
-                dlg.BackColor = Theme.WindowBg;
-                dlg.ForeColor = Theme.StatusText;
-                dlg.Font = new Font("Segoe UI", 9F);
-                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.StartPosition = FormStartPosition.CenterParent;
-                dlg.ShowInTaskbar = false;
-                dlg.MaximizeBox = false;
-                dlg.MinimizeBox = false;
-                dlg.AutoScaleMode = AutoScaleMode.None;
-                TextBox box = new TextBox();
-                box.Multiline = true;
-                box.ReadOnly = true;
-                box.BorderStyle = BorderStyle.None;
-                box.BackColor = Theme.CardBg;
-                box.ForeColor = Color.FromArgb(220, 224, 231);
-                box.Font = new Font("Consolas", 9.5F);
-                box.ScrollBars = ScrollBars.Vertical;
-                box.TabStop = false;
-                box.Location = new Point(S(22), S(20));
-                box.Size = new Size(S(576), S(326));
-                box.Text = report;
-                dlg.Controls.Add(box);
-                Label note = MakeLabel(Loc.T("Sağlık raporu salt okunurdur; hiçbir dosyayı değiştirmez."), 8.5F, FontStyle.Regular, Theme.Muted, 22, 358, true);
-                dlg.Controls.Add(note);
-                FlatButton copy = new FlatButton();
-                copy.Location = new Point(S(352), S(398));
-                copy.Size = new Size(S(118), S(36));
-                copy.Text = Loc.T("Kopyala");
-                copy.Primary = true;
-                copy.Click += delegate
-                {
-                    try { Clipboard.SetText(report); AppendLog(Loc.T("Teşhis raporu panoya kopyalandı.")); }
-                    catch (Exception ex) { MessageBox.Show(this, Loc.F("Panoya kopyalanamadı: {0}", Loc.SystemMessage(ex)), "DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-                };
-                dlg.Controls.Add(copy);
-                FlatButton close = new FlatButton();
-                close.Location = new Point(S(480), S(398));
-                close.Size = new Size(S(118), S(36));
-                close.Text = Loc.T("Kapat");
-                close.Click += delegate { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
-                dlg.Controls.Add(close);
-                dlg.AcceptButton = close;
-                dlg.CancelButton = close;
-                dlg.ShowDialog(this);
-            }
         }
 
         private void OnShortcut()

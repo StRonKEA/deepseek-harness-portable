@@ -24,8 +24,6 @@ KULLANIM
      anında İngilizceye ya da Türkçeye çevirir. Tercih Tools\portable-settings.ini içine yazılır;
      ilk açılışta sistemin arayüz dili Türkçe değilse İngilizce başlar.
    - "Kontrol Et": resmî güncelleme kaynağını hemen, arka planda denetler.
-   - "Teşhis": uygulama dosyalarını, önbelleği, yedekleri ve diski gösteren salt okunur
-     sağlık raporunu açar; isterseniz raporu panoya kopyalayabilirsiniz.
    - Sürüm kontrolü pencerenin açılışını bekletmez: son başarılı kontrol 15 dakikadan yeniyse
      sonuç önbellekten anında gösterilir; değilse resmî kaynak arka planda denetlenir. Bu
      sırada Başlat kullanılabilir; işlem düğmeleri kontrol bitince açılır.

@@ -183,16 +183,13 @@ namespace DshPortable
             d["DeepSeek Harness (Taşınabilir)"] = "DeepSeek Harness (Portable)";
             d["Uygulama henüz kurulu değil. Kısayol yalnızca kurulumdan sonra oluşturulabilir; önce kurun."] = "The application is not installed yet. Shortcuts can only be created after installation; install it first.";
 
-            // Version cache, selective restore and diagnostics.
+            // Version cache and selective restore.
             d["Kontrol Et"] = "Check Now";
-            d["Teşhis"] = "Diagnostics";
             d["Yedekten Yükle"] = "Restore Backup";
             d["Yedekten geri yükle"] = "Restore from backup";
             d["Yedekten geri yükleniyor…"] = "Restoring from backup…";
             d["Geri Yükle"] = "Restore";
             d["Vazgeç"] = "Cancel";
-            d["Kopyala"] = "Copy";
-            d["Kapat"] = "Close";
             d["Önbellekten · Son başarılı kontrol: {0}"] = "From cache · Last successful check: {0}";
             d["Önbellekteki son sürüm: {0} · Son başarılı kontrol: {1}"] = "Last cached version: {0} · Last successful check: {1}";
             d["Güncellik doğrulanamadı · Son başarılı kontrol: {0} · Son bilinen resmî sürüm: {1}"] = "Could not verify currency · Last successful check: {0} · Last known official version: {1}";
@@ -228,10 +225,6 @@ namespace DshPortable
             d["geri alma sonrası"] = "post-rollback";
             d["{0} · Uygulama: {1} · Veri: {2}"] = "{0} · App: {1} · Data: {2}";
 
-            d["Teşhis ve sağlık raporu"] = "Diagnostics and health report";
-            d["Sağlık raporu salt okunurdur; hiçbir dosyayı değiştirmez."] = "The health report is read-only; it changes no files.";
-            d["Teşhis raporu panoya kopyalandı."] = "Diagnostics report copied to the clipboard.";
-            d["Panoya kopyalanamadı: {0}"] = "Could not copy to the clipboard: {0}";
             d["DeepSeek Harness — Sağlık Raporu"] = "DeepSeek Harness — Health Report";
             d["Rapor zamanı: {0}"] = "Report time: {0}";
             d["Yönetici sürümü: {0}"] = "Manager version: {0}";

@@ -28,8 +28,6 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
   önbellekten anında gösterilir; **Kontrol Et** canlı denetimi zorlar. Resmî akış geçici olarak yanıt vermezse
   son başarılı kontrol zamanı ve bilinen son sürüm gösterilir; `Updates` içinde imzası doğrulanmış daha yeni
   bir resmî paket varsa o kullanılabilir.
-- **Teşhis** — **Teşhis** düğmesi uygulama dosyalarının bütünlüğünü, önbelleği, yedek noktalarını ve boş disk
-  alanını gösteren salt okunur bir sağlık raporu açar; rapor panoya kopyalanabilir.
 - **Uzun yollar** — yedekleme ve geri yükleme 260 karakter sınırının ötesindeki dosya yollarını destekleyen
   Windows `robocopy` aracıyla yapılır.
 - **Taşınabilir veri** — Electron kullanıcı verisi (`--user-data-dir`), `DSH_HOME`, paket yöneticisi deposu
@@ -56,7 +54,6 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
    - **Güncelle** — yeni resmî sürüm varsa indirir, doğrular, verileri yedekleyip değiştirir.
    - **Yedekten Yükle** — yedek noktasını ve uygulama/veri seçimini siz seçersiniz.
    - **Kontrol Et** — resmî sürüm kaynağını hemen denetler.
-   - **Teşhis** — sağlık raporunu gösterir; **Kopyala** ile panoya alabilirsiniz.
    - **Başlat** — uygulamayı açar.
    - **Kısayol** — kurulumdan sonra masaüstü + Başlat menüsü kısayollarını oluşturur.
 3. Uygulamayı tamamen kapatmak için sağ alttaki sistem tepsisindeki simgeye sağ tıklayıp
@@ -74,7 +71,7 @@ ayarlar, MCP sunucuları, Skills, eklentiler, profil, Python çalışma zamanı)
 | `DSH-Portable.exe --check` | Yalnızca kurulu ve resmî kaynaktaki sürümü raporlar |
 | `DSH-Portable.exe --lang tr\|en` | Arayüz dilini bu çalıştırma için geçici olarak seçer (kaydetmez) |
 | `DSH-Portable.exe --rollback` | Önceki sürüme döner (`--restore-data` veri yedeğini de geri yükler, `--no-data` atlar) |
-| `DSH-Portable.exe --diagnose` | Sağlık raporunu yazdırır; hiçbir dosyayı değiştirmez |
+| `DSH-Portable.exe --diagnose` | İsteğe bağlı komut satırı teşhis raporunu yazdırır; hiçbir dosyayı değiştirmez |
 | `DSH-Portable.exe --launch` | Uygulamayı pencere açmadan başlatır |
 | `DSH-Portable.exe --shortcut [desktop\|startmenu]` | Kısayol oluşturur (kurulumdan sonra; varsayılan ikisi) |
 | `-y` / `--yes` | Onay sorularına evet sayar |
@@ -160,8 +157,9 @@ docs\screenshots\          Ekran görüntüleri
   Uygulama seçimi başka bir noktaya, veri seçimi başka bir noktaya ait olabilir. Uygulama değiştirilirken mevcut
   sürüm `App-*` olarak kenara alınır; veri geri yüklenirken mevcut veri `Data-after-*` olarak saklanır. İki işlem
   aynı saniyede çalışsa bile yeni yedek damgası çakışmayacak şekilde ilerletilir.
-- **Teşhis**: rapor yalnızca okur; uygulama ağacını `AssertAppTree` ile doğrular, önbellek zamanını, yedek noktası
-  sayısını, boş disk alanını ve seçili dili listeler. `--diagnose` aynı raporu konsola yazar.
+- **Komut satırı teşhisi**: yalnızca `--diagnose` ile çalışır; arayüzde düğmesi veya penceresi yoktur. Rapor
+  salt okunurdur; uygulama ağacını `AssertAppTree` ile doğrular, önbellek zamanını, yedek noktası sayısını, boş
+  disk alanını ve seçili dili listeler.
 
 ## Test kapsamı
 
@@ -180,6 +178,8 @@ Bu depodaki sürüm geliştirme sırasında ayrıntılı senaryolarla sınandı 
 - 1.3.0: 15 dakikalık sürüm önbelleği ve canlı **Kontrol Et**, zaman damgalı önbellek yedeği; bozuk yedek
   reddi dahil uygulama-yalnız, veri-yalnız ve birlikte seçmeli geri yükleme; TR/EN salt okunur sağlık raporu ve
   `--diagnose`; aynı saniyede çakışmayan benzersiz yedek damgası
+- 1.3.1: gereksiz görülen **Teşhis** düğmesi ve teşhis penceresi arayüzden kaldırıldı; pencere eski sıkı boyutuna
+  döndü. `--diagnose` komut satırı desteği isteğe bağlı olarak korundu.
 - Uygulama tarafı ayrıca sahte model ve sahte MCP sunucularıyla sınandı: araç çağrıları, hata kodları, akış
   kopması, onay/ret, ekler, eklenti kur/kaldır, MCP (stdio + HTTP), Skills
 
